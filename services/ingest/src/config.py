@@ -32,7 +32,8 @@ def _float_env(name: str, default: str) -> float:
 # DEDUPLICATION SETTINGS
 # ============================================================================
 
-DUPLICATE_CHECK_DAYS = int(os.getenv("DUPLICATE_CHECK_DAYS", "3"))
+# 0 = check all existing posts (normalized URLs); >0 = last N days
+DUPLICATE_CHECK_DAYS = int(os.getenv("DUPLICATE_CHECK_DAYS", "0"))
 
 # Fuzzy duplicate threshold (0.0-1.0)
 # Lower = more lenient, allows similar topics from multiple sources
@@ -49,8 +50,8 @@ FUZZY_MIN_WORDS = int(os.getenv("FUZZY_MIN_WORDS", "4"))
 # PIPELINE LIMITS
 # ============================================================================
 
-# Maximum candidate items to select per ingestion run
-MAX_CANDIDATES = int(os.getenv("MAX_CANDIDATES", "20"))
+# Maximum unseen candidate items to select and process per ingestion run
+MAX_CANDIDATES = int(os.getenv("MAX_CANDIDATES", "5"))
 
 # Maximum items to fetch from each RSS feed
 FETCH_ITEMS_PER_FEED = int(os.getenv("FETCH_ITEMS_PER_FEED", "15"))

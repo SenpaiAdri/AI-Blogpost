@@ -7,7 +7,8 @@ backend_src = Path(__file__).resolve().parents[1] / "src"
 if str(backend_src) not in sys.path:
     sys.path.insert(0, str(backend_src))
 
-from selection.feeds import diversify_news_items, parse_entry_datetime
+from unittest.mock import MagicMock, patch
+from selection.feeds import diversify_news_items, get_latest_news, parse_entry_datetime
 from selection.models import NewsItem
 from selection.topics import (
     matched_topic_ids,
@@ -88,6 +89,29 @@ class IngestSelectionTests(unittest.TestCase):
         ]
 
         self.assertEqual(matched_topic_ids(item, topics), ["security"])
+
+    def test_get_latest_news_dedupes_normalized_urls_before_capping(self):
+        seen_item = NewsItem(
+            "OpenAI launches model",
+            "https://www.example.com/seen?utm_source=rss",
+            "AI model news",
+            "Feed A",
+            datetime(2026, 4, 14, 12, 10, 0),
+        )
+        fresh_item = NewsItem(
+            "OpenAI ships new API",
+            "https://example.com/fresh",
+            "LLM developer tooling",
+            "Feed B",
+            datetime(2026, 4, 14, 12, 5, 0),
+        )
+        existing = {"https://example.com/seen"}
+        stats = {}
+        with patch("selection.feeds.fetch_all_news", return_value=[seen_item, fresh_item]):
+            selected = get_latest_news(limit=1, existing_urls=existing, run_stats=stats)
+
+        self.assertEqual([item.link for item in selected], ["https://example.com/fresh"])
+        self.assertEqual(stats["skipped_duplicate_url"], 1)
 
 
 if __name__ == "__main__":

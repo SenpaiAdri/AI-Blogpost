@@ -69,6 +69,7 @@ def generate_with_openrouter(
             ],
             temperature=AI_TEMPERATURE,
             max_tokens=AI_MAX_TOKENS,
+            response_format={"type": "json_object"},
         )
 
         text = (getattr(response.choices[0].message, "content", None) or "")

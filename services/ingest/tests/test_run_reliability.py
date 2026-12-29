@@ -35,6 +35,54 @@ class ReliabilityTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.saved_post_ids, ['post-1'])
 
+    def test_get_all_existing_urls_paginates_and_normalizes(self):
+        from infra.database import get_all_existing_urls
+
+        client = MagicMock()
+        select_query = client.from_.return_value.select.return_value
+        query = select_query.order.return_value
+        page_1 = MagicMock(data=[
+            {'source_url': [{'name': 'A', 'url': 'https://www.example.com/a?utm_source=rss'}]},
+            {'source_url': [{'name': 'B', 'url': 'https://example.com/b'}]},
+        ])
+        page_2 = MagicMock(data=[
+            {'source_url': [{'name': 'C', 'url': 'https://example.com/c?ref=hn'}]},
+        ])
+        query.range.return_value.execute.side_effect = [page_1, page_2]
+
+        urls = get_all_existing_urls(client, days=0, page_size=2)
+
+        self.assertEqual(urls, {
+            'https://example.com/a',
+            'https://example.com/b',
+            'https://example.com/c',
+        })
+        select_query.order.assert_called_with('id')
+        query.gte.assert_not_called()
+
+    def test_process_news_item_tracks_saved_url_and_save_error(self):
+        from unittest.mock import patch
+        from pipeline import processor
+
+        item = MagicMock(title='Story', link='https://www.example.com/story?utm_medium=feed', source='Feed')
+        existing = set()
+        stats = {}
+        with (
+            patch.object(processor, 'validate_url', return_value=True),
+            patch.object(processor, '_generate_validated_post', return_value={'title': 'Saved'}),
+            patch.object(processor, 'save_post', return_value=True),
+        ):
+            self.assertTrue(processor.process_news_item(MagicMock(), item, existing, max_retries=1, run_stats=stats))
+        self.assertIn('https://example.com/story', existing)
+
+        with (
+            patch.object(processor, 'validate_url', return_value=True),
+            patch.object(processor, '_generate_validated_post', return_value={'title': 'Saved'}),
+            patch.object(processor, 'save_post', return_value=False),
+        ):
+            self.assertFalse(processor.process_news_item(MagicMock(), item, set(), max_retries=1, run_stats=stats))
+        self.assertEqual(stats['processing_errors'], 1)
+
 if __name__ == '__main__': unittest.main()
 
 class PipelineExitTests(unittest.TestCase):
@@ -44,8 +92,8 @@ class PipelineExitTests(unittest.TestCase):
         item = MagicMock(source='Feed', title='Article')
         def fail(*args, **kwargs):
             kwargs['run_stats']['failed_ai'] = 1
-            return None
-        with patch.object(orchestrator, 'check_available_credits', return_value=1), patch.object(orchestrator, 'validate_environment', return_value=True), patch.object(orchestrator, 'get_supabase_client'), patch.object(orchestrator, 'get_active_topic_guidance', return_value=[]), patch.object(orchestrator, 'get_active_rss_sources', return_value=[{'name':'Feed','url':'https://example.invalid'}]), patch.object(orchestrator, 'get_latest_news', return_value=[item]), patch.object(orchestrator, 'get_all_existing_urls', return_value=set()), patch.object(orchestrator, 'process_news_item_for_batch', side_effect=fail), patch.object(orchestrator.cost_tracker, 'should_continue', return_value=True):
+            return False
+        with patch.object(orchestrator, 'check_available_credits', return_value=1), patch.object(orchestrator, 'validate_environment', return_value=True), patch.object(orchestrator, 'get_supabase_client'), patch.object(orchestrator, 'get_active_topic_guidance', return_value=[]), patch.object(orchestrator, 'get_active_rss_sources', return_value=[{'name':'Feed','url':'https://example.invalid'}]), patch.object(orchestrator, 'get_latest_news', return_value=[item]), patch.object(orchestrator, 'get_all_existing_urls', return_value=set()), patch.object(orchestrator, 'process_news_item', side_effect=fail), patch.object(orchestrator.cost_tracker, 'should_continue', return_value=True):
             with self.assertRaises(SystemExit) as exit_result: orchestrator.main()
             self.assertEqual(exit_result.exception.code, 1)
 
@@ -55,8 +103,9 @@ class SummaryTests(unittest.TestCase):
         from unittest.mock import patch
         from pipeline.run_stats import log_summary
         with tempfile.NamedTemporaryFile(mode='r+') as output, patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': output.name}):
-            log_summary({'new_posts_saved': 1, 'failed_ai': 2, 'failed_validation': 0, 'processing_errors': 0, 'batch_insert_ok': True})
+            log_summary({'new_posts_saved': 1, 'failed_ai': 2, 'failed_validation': 0, 'processing_errors': 0, 'batch_insert_ok': None})
             output.seek(0)
             content = output.read()
             self.assertIn('Saved posts: 1', content)
             self.assertIn('AI failures: 2', content)
+            self.assertNotIn('Batch save succeeded', content)

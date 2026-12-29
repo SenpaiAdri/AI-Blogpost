@@ -138,6 +138,7 @@ class _FakeResponse:
 class _FakeClient:
     def __init__(self, response):
         self._response = response
+        self.last_kwargs = None
 
     @property
     def chat(self):
@@ -145,6 +146,7 @@ class _FakeClient:
 
         class _Completions:
             def create(self, **kwargs):
+                client.last_kwargs = kwargs
                 return client._response
 
         class _Chat:
@@ -218,10 +220,22 @@ class GenerateWithOpenRouterRobustnessTests(unittest.TestCase):
 
     def test_valid_json_with_usage_succeeds(self):
         response = _FakeResponse(content=json.dumps(_valid_payload()))
-        result = self._call(response)
+        fake_client = _FakeClient(response)
+        with (
+            patch.object(generator, "OpenAI", return_value=fake_client),
+            patch.object(generator, "OPENROUTER_API_KEY", "test-key"),
+            patch.object(generator, "cost_tracker"),
+        ):
+            result = generator.generate_with_openrouter(
+                topic="Robustness check",
+                article_content="Source confirms a model release.",
+                source_name="Example News",
+                source_url="https://example.com/story",
+            )
 
         self.assertIsNotNone(result)
         self.assertEqual(result["title"], "Robustness check post")
+        self.assertEqual(fake_client.last_kwargs["response_format"], {"type": "json_object"})
 
 
 if __name__ == "__main__":
