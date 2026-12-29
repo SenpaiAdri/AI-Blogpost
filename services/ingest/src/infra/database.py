@@ -42,7 +42,7 @@ def get_all_existing_urls(client, days: int | None = None, page_size: int = 1000
     offset = 0
 
     while True:
-        query = client.from_("posts").select("source_url")
+        query = client.from_("posts").select("source_url").order("id")
         if cutoff is not None:
             query = query.gte("published_at", cutoff)
         response = query.range(offset, offset + page_size - 1).execute()

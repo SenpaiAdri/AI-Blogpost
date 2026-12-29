@@ -39,7 +39,8 @@ class ReliabilityTests(unittest.TestCase):
         from infra.database import get_all_existing_urls
 
         client = MagicMock()
-        query = client.from_.return_value.select.return_value
+        select_query = client.from_.return_value.select.return_value
+        query = select_query.order.return_value
         page_1 = MagicMock(data=[
             {'source_url': [{'name': 'A', 'url': 'https://www.example.com/a?utm_source=rss'}]},
             {'source_url': [{'name': 'B', 'url': 'https://example.com/b'}]},
@@ -56,6 +57,7 @@ class ReliabilityTests(unittest.TestCase):
             'https://example.com/b',
             'https://example.com/c',
         })
+        select_query.order.assert_called_with('id')
         query.gte.assert_not_called()
 
     def test_process_news_item_tracks_saved_url_and_save_error(self):
@@ -101,8 +103,9 @@ class SummaryTests(unittest.TestCase):
         from unittest.mock import patch
         from pipeline.run_stats import log_summary
         with tempfile.NamedTemporaryFile(mode='r+') as output, patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': output.name}):
-            log_summary({'new_posts_saved': 1, 'failed_ai': 2, 'failed_validation': 0, 'processing_errors': 0, 'batch_insert_ok': True})
+            log_summary({'new_posts_saved': 1, 'failed_ai': 2, 'failed_validation': 0, 'processing_errors': 0, 'batch_insert_ok': None})
             output.seek(0)
             content = output.read()
             self.assertIn('Saved posts: 1', content)
             self.assertIn('AI failures: 2', content)
+            self.assertNotIn('Batch save succeeded', content)

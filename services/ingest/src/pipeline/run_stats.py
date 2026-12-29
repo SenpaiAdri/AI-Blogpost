@@ -76,7 +76,15 @@ def log_summary(summary: Dict) -> None:
     get_logger("ingest").info("pipeline_summary %s", json.dumps(summary))
     path = os.getenv("GITHUB_STEP_SUMMARY")
     if path:
-        lines = ["## Ingestion summary", f"- Saved posts: {summary.get('new_posts_saved', 0)}", f"- AI failures: {summary.get('failed_ai', 0)}", f"- Validation failures: {summary.get('failed_validation', 0)}", f"- Processing errors: {summary.get('processing_errors', 0)}", f"- Batch save succeeded: {summary.get('batch_insert_ok')}"]
+        lines = [
+            "## Ingestion summary",
+            f"- Saved posts: {summary.get('new_posts_saved', 0)}",
+            f"- AI failures: {summary.get('failed_ai', 0)}",
+            f"- Validation failures: {summary.get('failed_validation', 0)}",
+            f"- Processing errors: {summary.get('processing_errors', 0)}",
+        ]
+        if summary.get("batch_insert_ok") is not None:
+            lines.append(f"- Batch save succeeded: {summary['batch_insert_ok']}")
         if summary.get("note"):
             lines.append("- Stop reason: " + summary["note"])
         if summary.get("saved_post_ids"):

@@ -94,12 +94,12 @@ Regenerate database types from the verified staging project after applying the m
 
 ## OpenRouter credit checks before ingestion
 
-News ingestion checks live credits before processing each candidate. It reads
-`GET /api/v1/credits` with a management key and `GET /api/v1/key` with the
-existing generation key. Usable USD is the smallest of the account balance
-(`total_credits - total_usage`), the key's remaining allowance when capped,
-and the effective budget when present. An uncapped key does not bypass the
-account balance check.
+News ingestion checks live credits once up front, before connecting to
+Supabase or fetching RSS feeds. It reads `GET /api/v1/credits` with a
+management key and `GET /api/v1/key` with the existing generation key. Usable
+USD is the smallest of the account balance (`total_credits - total_usage`), the
+key's remaining allowance when capped, and the effective budget when present.
+An uncapped key does not bypass the account balance check.
 
 Setup:
 
@@ -113,12 +113,13 @@ Setup:
    generation/fallback/retry calls and a reserve, rather than an exact cost
    estimate. Increase it for more expensive models or larger requests.
 
-If usable credits fall below the floor, ingestion stops with summary note
-`insufficient_credits`. Generated posts waiting for batch insertion are still
-saved. A missing management key, API error, timeout, or invalid response stops
-processing with `credit_check_failed`; an empty run then fails the job so the
-problem is visible. Partial runs retain their existing success policy and
-include the stop reason in the GitHub Actions summary.
+If usable credits fall below the floor, ingestion stops cleanly before
+connecting to Supabase or fetching feeds, with summary note
+`insufficient_credits`. A missing management key, API error, timeout, or
+invalid response stops the run with `credit_check_failed` and exits non-zero
+so the problem is visible. Each generated post is saved immediately per item,
+and partial runs retain their existing success policy and include any stop
+reason in the GitHub Actions summary.
 
 Preflight does not reserve funds; other jobs (including AI comments) can spend
 credits concurrently. An HTTP 402 during generation stops fallback attempts,
