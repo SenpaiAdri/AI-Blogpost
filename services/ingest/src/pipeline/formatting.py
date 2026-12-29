@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from config import MAX_TITLE_LENGTH
+from config import MAX_TITLE_LENGTH, SOURCE_CHAR_LIMIT
 from safety.sanitization import sanitize_text
 from safety.url_validation import validate_url
 from selection.models import NewsItem
@@ -20,7 +20,7 @@ Link: {sanitized_link}
 Date: {item.pub_date.isoformat()}
 """
     if article_content:
-        sanitized_content = sanitize_text(article_content, 4000)
+        sanitized_content = sanitize_text(article_content, SOURCE_CHAR_LIMIT)
         context += f"\nArticle Content:\n{sanitized_content}"
     else:
         sanitized_snippet = sanitize_text(item.snippet, 1000)

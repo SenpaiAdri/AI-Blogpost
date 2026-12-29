@@ -8,6 +8,7 @@ env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__
 load_dotenv(env_path)
 
 from config import DUPLICATE_CHECK_DAYS
+from selection.dedupe import normalize_feed_url
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
@@ -27,19 +28,34 @@ def check_duplicate_url(client, url: str) -> bool:
     return len(response.data) > 0
 
 
-def get_all_existing_urls(client, days: int = None) -> set:
-    """Get existing source URLs from the last N days (default from config.py)."""
+def get_all_existing_urls(client, days: int | None = None, page_size: int = 1000) -> set:
+    """Get normalized existing source URLs.
+
+    days <= 0 checks all posts (paginated past Supabase's 1000-row default);
+    days > 0 restricts to posts published in the last N days.
+    """
     if days is None:
         days = DUPLICATE_CHECK_DAYS
 
-    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-    response = client.from_("posts").select("source_url").gte("published_at", cutoff).execute()
     urls = set()
-    for item in response.data:
-        if item.get("source_url"):
-            for src in item["source_url"]:
-                if isinstance(src, dict) and "url" in src:
-                    urls.add(src["url"])
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if days > 0 else None
+    offset = 0
+
+    while True:
+        query = client.from_("posts").select("source_url")
+        if cutoff is not None:
+            query = query.gte("published_at", cutoff)
+        response = query.range(offset, offset + page_size - 1).execute()
+        rows = response.data or []
+        for item in rows:
+            for src in item.get("source_url") or []:
+                if isinstance(src, dict) and src.get("url"):
+                    raw_url = src["url"]
+                    urls.add(normalize_feed_url(raw_url) or raw_url.strip())
+        if len(rows) < page_size:
+            break
+        offset += page_size
+
     return urls
 
 

@@ -21,6 +21,7 @@ from pipeline.run_stats import bump_run_stat
 from pipeline.sources import resolve_display_source_name
 from pydantic import ValidationError
 from safety.url_validation import validate_url
+from selection.dedupe import normalize_feed_url
 from selection.models import NewsItem
 from selection.scraper import scrape_article
 from selection.topics import matched_topic_ids
@@ -119,6 +120,10 @@ def _generate_validated_post(
     return None
 
 
+def _url_key(url: str) -> str:
+    return normalize_feed_url(url) or (url or "").strip()
+
+
 def _check_processable(
     item: NewsItem,
     existing_urls: set,
@@ -130,7 +135,7 @@ def _check_processable(
         bump_run_stat(run_stats, "skipped_invalid_url")
         return None
 
-    if item.link in existing_urls:
+    if _url_key(item.link) in existing_urls or item.link in existing_urls:
         logger.info(f"  Skipping duplicate: {item.link}")
         bump_run_stat(run_stats, "skipped_duplicate_url")
         return None
@@ -162,6 +167,7 @@ def process_news_item(
     for attempt in range(max_retries):
         logger.debug("    Saving to database...")
         if save_post(client, post_data):
+            existing_urls.add(_url_key(item.link))
             logger.info(f"    ✓ Saved: {post_data['title'][:40]}")
             return True
         if attempt < max_retries - 1:
@@ -169,6 +175,7 @@ def process_news_item(
             time.sleep(3)
             continue
         logger.error("    ✗ Failed to save")
+        bump_run_stat(run_stats, "processing_errors")
         return False
 
     return False

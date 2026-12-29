@@ -6,10 +6,10 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
 
-from config import FETCH_ITEMS_PER_FEED, MAX_FEED_WORKERS, MAX_PER_SOURCE
+from config import FETCH_ITEMS_PER_FEED, MAX_CANDIDATES, MAX_FEED_WORKERS, MAX_PER_SOURCE
 from infra.logger import get_logger
 from infra.rate_limit import wait_for_url
-from selection.dedupe import dedupe_news_items
+from selection.dedupe import dedupe_news_items, normalize_feed_url
 from selection.models import NewsItem
 from selection.relevance import filter_tech_news
 from selection.rss_feeds import RSS_FEEDS
@@ -131,10 +131,28 @@ def diversify_news_items(items: List[NewsItem], limit: int, max_per_source: int 
     return selected[:limit]
 
 
-def get_latest_news(limit: int = 10, active_topics: Optional[List[Any]] = None, rss_feeds: Optional[List[Dict]] = None) -> List[NewsItem]:
-    """Get the latest tech news items (keyword-filtered)."""
+def get_latest_news(
+    limit: int = MAX_CANDIDATES,
+    active_topics: Optional[List[Any]] = None,
+    rss_feeds: Optional[List[Dict]] = None,
+    existing_urls: Optional[set] = None,
+    run_stats: Optional[Dict[str, int]] = None,
+) -> List[NewsItem]:
+    """Fetch, filter, dedupe against existing URLs, prioritize, and diversify."""
     all_news = fetch_all_news(rss_feeds)
     tech_news = filter_tech_news(all_news)
+
+    if existing_urls is not None:
+        unseen_news = []
+        for item in tech_news:
+            url_key = normalize_feed_url(item.link) or (item.link or "").strip()
+            if url_key in existing_urls or item.link in existing_urls:
+                if run_stats is not None:
+                    run_stats["skipped_duplicate_url"] = run_stats.get("skipped_duplicate_url", 0) + 1
+                continue
+            unseen_news.append(item)
+        tech_news = unseen_news
+
     prioritized = prioritize_news_items_by_topics(tech_news, active_topics)
     diversified = diversify_news_items(prioritized, limit=limit, max_per_source=MAX_PER_SOURCE)
     return diversified

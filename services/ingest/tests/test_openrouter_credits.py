@@ -10,7 +10,6 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from infra import openrouter_credits as credits
 from pipeline import orchestrator, processor
-from pipeline.persistence import BatchSaveResult
 from generation import llm_client
 
 
@@ -110,60 +109,71 @@ class CreditCheckTests(unittest.TestCase):
 
 
 class PipelineCreditTests(unittest.TestCase):
-    def run_pipeline(self, checks, outcomes=None):
+    def run_pipeline(self, credit_check, outcomes=None, items=None):
         with ExitStack() as stack:
+            news_items = items if items is not None else [
+                MagicMock(title=title, source="Feed", link=f"https://example.com/{i}")
+                for i, title in enumerate(("One", "Two", "Three"), 1)
+            ]
+            mocks = {}
             for name, value in {
-                "validate_environment": True, "get_supabase_client": MagicMock(),
-                "get_active_topic_guidance": [], "get_active_rss_sources": [],
-                "get_latest_news": [MagicMock(title=title, source="Feed") for title in ("One", "Two", "Three")],
+                "validate_environment": True,
+                "get_supabase_client": MagicMock(),
+                "get_active_topic_guidance": [],
+                "get_active_rss_sources": [],
+                "get_latest_news": news_items,
                 "get_all_existing_urls": set(),
             }.items():
-                stack.enter_context(patch.object(orchestrator, name, return_value=value))
+                mocks[name] = stack.enter_context(patch.object(orchestrator, name, return_value=value))
             stack.enter_context(patch.object(orchestrator.cost_tracker, "should_continue", return_value=True))
             stack.enter_context(patch.object(orchestrator.time, "sleep"))
-            stack.enter_context(patch.object(orchestrator, "check_available_credits", side_effect=checks))
-            process = stack.enter_context(patch.object(orchestrator, "process_news_item_for_batch", return_value={"title": "saved"}, side_effect=outcomes))
-            save = stack.enter_context(patch.object(orchestrator, "batch_save_posts", return_value=BatchSaveResult(True, ["post-1"])))
+            if isinstance(credit_check, Exception):
+                check = stack.enter_context(patch.object(orchestrator, "check_available_credits", side_effect=credit_check))
+            else:
+                check = stack.enter_context(patch.object(orchestrator, "check_available_credits", return_value=credit_check))
+            process = stack.enter_context(patch.object(orchestrator, "process_news_item", return_value=True, side_effect=outcomes))
             summary = stack.enter_context(patch.object(orchestrator, "log_summary"))
             llm_client._failure_reason.set("ai_generation_failed")
             orchestrator.main()
-            return process, save, summary.call_args.args[0]
+            return check, process, mocks, summary.call_args.args[0]
 
-    def test_low_credits_stop_before_processing_and_preserve_pending_posts(self):
-        process, save, summary = self.run_pipeline([1, credits.CreditCheckError("insufficient_credits")])
-        self.assertEqual(process.call_count, 1)
-        self.assertEqual(save.call_args.args[1], [{"title": "saved"}])
-        self.assertEqual(summary["new_posts_saved"], 1)
+    def test_low_credits_stop_before_supabase_and_fetch(self):
+        check, process, mocks, summary = self.run_pipeline(credits.CreditCheckError("insufficient_credits"))
+        self.assertEqual(check.call_count, 1)
+        mocks["get_supabase_client"].assert_not_called()
+        mocks["get_latest_news"].assert_not_called()
+        process.assert_not_called()
+        self.assertEqual(summary["new_posts_saved"], 0)
         self.assertEqual(summary["note"], "insufficient_credits")
         self.assertTrue(summary["budget_stopped_early"])
 
-    def test_unavailable_check_preserves_completed_posts(self):
-        process, save, summary = self.run_pipeline([1, credits.CreditCheckError("credit_check_failed")])
-        self.assertEqual(process.call_count, 1)
-        self.assertEqual(summary["new_posts_saved"], 1)
-        self.assertEqual(summary["note"], "credit_check_failed")
-        self.assertEqual(summary["credit_check_errors"], 1)
+    def test_unavailable_check_prevents_processing_and_fails_run(self):
+        with self.assertRaises(SystemExit) as result:
+            self.run_pipeline(credits.CreditCheckError("credit_check_failed"))
+        self.assertEqual(result.exception.code, 1)
 
-    def test_402_stops_subsequent_items_and_saves_pending_posts(self):
+    def test_credit_check_runs_once_per_run(self):
+        check, process, _, summary = self.run_pipeline(1.0)
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(process.call_count, 3)
+        self.assertEqual(summary["new_posts_saved"], 3)
+
+    def test_402_stops_subsequent_items_and_keeps_already_saved_count(self):
         count = 0
         def process_item(*args, **kwargs):
             nonlocal count
             count += 1
             if count == 1:
-                return {"title": "saved"}
+                return True
             llm_client._failure_reason.set("insufficient_credits")
             kwargs["run_stats"]["failed_ai"] = 1
-            return None
-        process, save, summary = self.run_pipeline([1, 1, 1], outcomes=process_item)
+            return False
+        check, process, _, summary = self.run_pipeline(1.0, outcomes=process_item)
+        self.assertEqual(check.call_count, 1)
         self.assertEqual(process.call_count, 2)
-        self.assertEqual(save.call_args.args[1], [{"title": "saved"}])
+        self.assertEqual(summary["new_posts_saved"], 1)
         self.assertEqual(summary["note"], "insufficient_credits")
         self.assertTrue(summary["budget_stopped_early"])
-
-    def test_unavailable_check_prevents_processing_and_fails_empty_run(self):
-        with self.assertRaises(SystemExit) as result:
-            self.run_pipeline([credits.CreditCheckError("credit_check_failed")])
-        self.assertEqual(result.exception.code, 1)
 
     def test_402_does_not_try_fallback(self):
         def fail(*args, **kwargs):
@@ -172,7 +182,6 @@ class PipelineCreditTests(unittest.TestCase):
         with patch.object(llm_client, "generate_with_openrouter", side_effect=fail) as generate, patch.object(llm_client.cost_tracker, "should_continue", return_value=True):
             self.assertIsNone(llm_client.generate_blog_post("Title", "Content", "Feed", "https://example.com"))
         self.assertEqual(generate.call_count, 1)
-
 
     def test_402_does_not_retry_item(self):
         def fail(*args, **kwargs):
