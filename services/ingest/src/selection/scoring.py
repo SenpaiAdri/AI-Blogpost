@@ -8,9 +8,19 @@ from urllib.parse import urlparse
 
 from openai import OpenAI
 
-from config import OPENROUTER_BASE_URL, OPENROUTER_SCORING_MODEL, SOURCE_CHAR_LIMIT
+from config import (
+    INGEST_SCORING_MAX_TOKENS,
+    OPENROUTER_BASE_URL,
+    OPENROUTER_SCORING_MODEL,
+    SOURCE_CHAR_LIMIT,
+)
 from generation.json_recovery import recover_json
-from generation.llm_client import classify_provider_error, set_generation_failure_reason
+from generation.llm_client import (
+    classify_provider_error,
+    record_generation_usage,
+    reset_generation_usage,
+    set_generation_failure_reason,
+)
 from generation.prompts import build_topic_guidance_prompt_section
 from infra.logger import get_logger
 from infra.metrics import calculate_cost_usd, cost_tracker, estimate_tokens
@@ -20,7 +30,6 @@ from selection.dedupe import normalize_feed_url
 logger = get_logger("scoring")
 
 OPENROUTER_API_KEY = os.getenv("OPEN_ROUTER_API_KEY")
-SCORING_MAX_TOKENS = 400
 SCORING_TEMPERATURE = 0.1
 MAX_CLUSTER_TOKENS = 8
 MAX_CLUSTER_KEY_LENGTH = 80
@@ -125,6 +134,7 @@ def score_candidate(
     model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Score a candidate story using OpenRouter and compute its cluster key."""
+    reset_generation_usage()
     api_key = OPENROUTER_API_KEY or os.getenv("OPEN_ROUTER_API_KEY")
     if not api_key:
         set_generation_failure_reason("provider_authentication_failed")
@@ -154,7 +164,7 @@ def score_candidate(
                 {"role": "user", "content": user_prompt},
             ],
             temperature=SCORING_TEMPERATURE,
-            max_tokens=SCORING_MAX_TOKENS,
+            max_tokens=INGEST_SCORING_MAX_TOKENS,
             response_format={"type": "json_object"},
         )
 
@@ -176,6 +186,7 @@ def score_candidate(
         output_tokens = int(output_tokens)
         cost_tracker.track_request(selected_model, input_tokens, output_tokens)
         cost_usd = calculate_cost_usd(selected_model, input_tokens, output_tokens)
+        record_generation_usage(input_tokens, output_tokens, cost_usd)
 
         parsed = recover_json(text)
         if not isinstance(parsed, dict):

@@ -147,7 +147,7 @@ RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))
 # ============================================================================
 
 # Daily budget limit in USD (0 = unlimited)
-DAILY_BUDGET_LIMIT = float(os.getenv("DAILY_BUDGET_LIMIT", "2.0"))
+DAILY_BUDGET_LIMIT = _float_env("DAILY_BUDGET_LIMIT", "2.0")
 
 # Live account balance checks require a management key, separate from generation.
 OPENROUTER_MANAGEMENT_API_KEY = os.getenv("OPENROUTER_MANAGEMENT_API_KEY", "")
@@ -226,6 +226,7 @@ COMMENTS_DRY_RUN = _bool_env("COMMENTS_DRY_RUN", "0")
 
 # Optional cheaper model for relevance scoring & story signature extraction.
 OPENROUTER_SCORING_MODEL = _str_env("OPENROUTER_SCORING_MODEL", OPENROUTER_PRIMARY_MODEL)
+INGEST_SCORING_MAX_TOKENS = _int_env("INGEST_SCORING_MAX_TOKENS", "600")
 
 # Score thresholds (0..10 scale).
 INGEST_MIN_SCORE = _float_env("INGEST_MIN_SCORE", "5.0")
