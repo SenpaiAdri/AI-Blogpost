@@ -51,6 +51,75 @@ Flash 0731 primary, GLM 5.3 Flash fallback):
 - `OPENROUTER_PRIMARY_MODEL`
 - `OPENROUTER_FALLBACK_MODEL`
 
+## Level 2 Durable Ingestion Pipeline
+
+Migration `infra/supabase/migrations/0006_ingest_level2.sql` introduces a durable,
+stage-based ingestion queue (`public.ingest_items`), atomic lease claiming via
+`public.claim_ingest_items`, token/cost telemetry on `public.ai_generation_logs`,
+idempotent `posts.ingest_item_id`, and `PUBLISH`/`UNPUBLISH` moderation events.
+
+Apply `0006_ingest_level2.sql` in staging before production cutover, verify
+grants and RLS (public roles denied on `ingest_items`, `aiblogpost_admin` read-only
+on `ingest_items` plus `UPDATE (published_at)` on `posts`, `service_role` full
+access), and regenerate `apps/web/src/lib/database.types.ts` via
+`npm run generate-types`.
+
+### Pipeline stages
+
+`services/ingest/src/main.py` accepts `--stage {all,discover,process}` (default
+from `INGEST_STAGE`, or `all`):
+
+- `--stage discover` — fetches RSS feeds, runs keyword/URL filters, deduplicates
+  against existing `posts`, and enqueues unseen rows into `public.ingest_items`
+  with zero LLM spend. Does not run the OpenRouter credit preflight.
+- `--stage process` — runs the OpenRouter credit preflight FIRST (before
+  connecting to Supabase or claiming items), loads today's UTC spend from
+  `ai_generation_logs` into `cost_tracker`, atomically claims queued items with
+  `FOR UPDATE SKIP LOCKED`, scrapes and caches article text (`SCRAPED`), scores
+  relevance and clusters duplicate stories across sources (`SCORED` or
+  `SKIPPED`), generates and grounds drafts, and routes rows to draft or
+  auto-publish.
+- `--stage all` — runs preflight, then `discover`, then `process`.
+
+`.github/workflows/ingest.yml` runs explicit `--stage discover` and
+`--stage process` steps in one job.
+
+### Level 2 environment variables
+
+- `OPENROUTER_SCORING_MODEL` — optional cheaper OpenRouter model for relevance
+  scoring and story signature extraction (defaults to `OPENROUTER_PRIMARY_MODEL`).
+- `INGEST_MIN_SCORE` — minimum 0–10 relevance score to generate a post (default
+  `5.0`). Lower-scoring rows are marked `SKIPPED`.
+- `INGEST_AUTO_PUBLISH_MIN_SCORE` — minimum score to publish immediately
+  (default `8.0`). Items between `INGEST_MIN_SCORE` and
+  `INGEST_AUTO_PUBLISH_MIN_SCORE` are saved as drafts (`is_published=false`,
+  `published_at=null`, queue status `DRAFTED`) for admin review.
+- `INGEST_MAX_ATTEMPTS` — max retry attempts before a `FAILED` item stops being
+  claimed (default `3`).
+- `INGEST_LOCK_LEASE_SECONDS` — lease duration before stale locks can be
+  reclaimed by another worker (default `900`).
+- `INGEST_RETRY_BASE_SECONDS` — base delay for exponential retry backoff
+  `base * 2^(attempts - 1)` (default `300`). Cached `scraped_content` and
+  `relevance_score` are preserved across retries.
+- `INGEST_CLUSTER_LOOKBACK_HOURS` — lookback window for cross-source story
+  clustering (default `48`). Duplicate stories attach their source to the
+  primary item's `secondary_sources` JSONB array and are marked `SKIPPED` with
+  `score_reason='clustered_duplicate:<primary_id>'`.
+- `INGEST_STAGE` — default stage when `--stage` is omitted (`all`, `discover`,
+  or `process`).
+
+### Persistent daily spend tracking & HTTP 402 handling
+
+Before processing any queued item, the worker sums `cost_usd` from
+`public.ai_generation_logs` for the current UTC day and sets it as the baseline
+on `cost_tracker`. Both `should_continue()` and `is_over_budget()` enforce
+`baseline + current_run_cost` against `DAILY_BUDGET_LIMIT`.
+
+If OpenRouter returns HTTP 402 (`insufficient_credits`) during scoring or
+generation, the worker releases locks on the active and remaining claimed items
+without incrementing `attempts` and stops immediately with
+`note="insufficient_credits"`.
+
 ## Reading generation warnings
 
 Per-item AI failures are retried automatically (fallback model, then whole-item

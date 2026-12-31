@@ -89,12 +89,36 @@ class PipelineExitTests(unittest.TestCase):
     def test_all_generation_failures_fail_the_job(self):
         from unittest.mock import patch
         from pipeline import orchestrator
-        item = MagicMock(source='Feed', title='Article')
+
         def fail(*args, **kwargs):
             kwargs['run_stats']['failed_ai'] = 1
-            return False
-        with patch.object(orchestrator, 'check_available_credits', return_value=1), patch.object(orchestrator, 'validate_environment', return_value=True), patch.object(orchestrator, 'get_supabase_client'), patch.object(orchestrator, 'get_active_topic_guidance', return_value=[]), patch.object(orchestrator, 'get_active_rss_sources', return_value=[{'name':'Feed','url':'https://example.invalid'}]), patch.object(orchestrator, 'get_latest_news', return_value=[item]), patch.object(orchestrator, 'get_all_existing_urls', return_value=set()), patch.object(orchestrator, 'process_news_item', side_effect=fail), patch.object(orchestrator.cost_tracker, 'should_continue', return_value=True):
-            with self.assertRaises(SystemExit) as exit_result: orchestrator.main()
+            kwargs['run_stats']['retried_failed'] = 1
+            return {
+                'claimed': 1,
+                'scored_skipped': 0,
+                'clustered_skipped': 0,
+                'drafted': 0,
+                'published': 0,
+                'retried_failed': 1,
+                'budget_stopped_early': False,
+                'note': None,
+            }
+
+        with (
+            patch.object(orchestrator, 'check_available_credits', return_value=1),
+            patch.object(orchestrator, 'validate_environment', return_value=True),
+            patch.object(orchestrator, 'get_supabase_client'),
+            patch.object(orchestrator, 'get_active_topic_guidance', return_value=[]),
+            patch.object(orchestrator, 'get_active_rss_sources', return_value=[{'name': 'Feed', 'url': 'https://example.invalid'}]),
+            patch.object(orchestrator, 'get_all_existing_urls', return_value=set()),
+            patch.object(orchestrator, 'get_daily_spend_usd', return_value=0.0),
+            patch.object(orchestrator, 'run_discover', return_value=1),
+            patch.object(orchestrator, 'run_process_queue', side_effect=fail),
+            patch.object(orchestrator.cost_tracker, 'set_baseline_spend'),
+            patch.object(orchestrator.cost_tracker, 'get_effective_daily_spend', return_value=0.0),
+        ):
+            with self.assertRaises(SystemExit) as exit_result:
+                orchestrator.main()
             self.assertEqual(exit_result.exception.code, 1)
 
 class SummaryTests(unittest.TestCase):

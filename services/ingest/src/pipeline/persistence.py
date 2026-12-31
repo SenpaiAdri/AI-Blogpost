@@ -1,16 +1,18 @@
 """Supabase persistence: tag upsert + post insert + post_tags linking."""
 
-from typing import Dict, List
 from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 
+from infra.database import get_post_id_by_ingest_item
 from infra.logger import get_logger
 from safety.slugs import slugify_tag
 
 logger = get_logger("ingest")
 
 
-def save_post(client, post_data: dict) -> bool:
-    """Save generated post to database."""
+def save_post_returning_id(client, post_data: dict) -> Optional[str]:
+    """Save generated post to database and return its post ID (idempotent on ingest_item_id)."""
+    ingest_item_id = post_data.get("ingest_item_id")
     try:
         tag_ids = []
 
@@ -37,20 +39,37 @@ def save_post(client, post_data: dict) -> bool:
         post_response = client.from_("posts").insert(post_data_clean).execute()
 
         if not post_response.data:
+            if ingest_item_id:
+                existing_post_id = get_post_id_by_ingest_item(client, str(ingest_item_id))
+                if existing_post_id:
+                    return str(existing_post_id)
             logger.error("Failed to insert post")
-            return False
+            return None
 
-        post_id = post_response.data[0]["id"]
+        post_id = str(post_response.data[0]["id"])
 
         if tag_ids:
             post_tags = [{"post_id": post_id, "tag_id": tid} for tid in tag_ids]
             client.from_("post_tags").insert(post_tags).execute()
 
-        return True
+        return post_id
 
     except Exception as e:
+        if ingest_item_id:
+            try:
+                existing_post_id = get_post_id_by_ingest_item(client, str(ingest_item_id))
+                if existing_post_id:
+                    logger.info("Post already exists for ingest_item_id=%s; reusing %s", ingest_item_id, existing_post_id)
+                    return str(existing_post_id)
+            except Exception as lookup_err:
+                logger.warning("Failed idempotency lookup for ingest_item_id=%s: %s", ingest_item_id, lookup_err)
         logger.error(f"Error saving post: {e}")
-        return False
+        return None
+
+
+def save_post(client, post_data: dict) -> bool:
+    """Save generated post to database."""
+    return save_post_returning_id(client, post_data) is not None
 
 
 @dataclass

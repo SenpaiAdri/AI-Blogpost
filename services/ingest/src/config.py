@@ -147,7 +147,7 @@ RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))
 # ============================================================================
 
 # Daily budget limit in USD (0 = unlimited)
-DAILY_BUDGET_LIMIT = float(os.getenv("DAILY_BUDGET_LIMIT", "2.0"))
+DAILY_BUDGET_LIMIT = _float_env("DAILY_BUDGET_LIMIT", "2.0")
 
 # Live account balance checks require a management key, separate from generation.
 OPENROUTER_MANAGEMENT_API_KEY = os.getenv("OPENROUTER_MANAGEMENT_API_KEY", "")
@@ -219,3 +219,24 @@ COMMENTS_AUTHOR_NAME = _str_env("COMMENTS_AUTHOR_NAME", "Critic AI")
 
 # Dry run: score + generate but skip DB inserts (audit log still records).
 COMMENTS_DRY_RUN = _bool_env("COMMENTS_DRY_RUN", "0")
+
+# ============================================================================
+# LEVEL 2 DURABLE INGESTION PIPELINE
+# ============================================================================
+
+# Optional cheaper model for relevance scoring & story signature extraction.
+OPENROUTER_SCORING_MODEL = _str_env("OPENROUTER_SCORING_MODEL", OPENROUTER_PRIMARY_MODEL)
+INGEST_SCORING_MAX_TOKENS = _int_env("INGEST_SCORING_MAX_TOKENS", "600")
+
+# Score thresholds (0..10 scale).
+INGEST_MIN_SCORE = _float_env("INGEST_MIN_SCORE", "5.0")
+INGEST_AUTO_PUBLISH_MIN_SCORE = _float_env("INGEST_AUTO_PUBLISH_MIN_SCORE", "8.0")
+
+# Durable queue retry & locking settings.
+INGEST_MAX_ATTEMPTS = _int_env("INGEST_MAX_ATTEMPTS", "3")
+INGEST_LOCK_LEASE_SECONDS = _int_env("INGEST_LOCK_LEASE_SECONDS", "900")
+INGEST_RETRY_BASE_SECONDS = _int_env("INGEST_RETRY_BASE_SECONDS", "300")
+INGEST_CLUSTER_LOOKBACK_HOURS = _int_env("INGEST_CLUSTER_LOOKBACK_HOURS", "48")
+
+# Default CLI stage: all | discover | process
+INGEST_STAGE = _str_env("INGEST_STAGE", "all").strip().lower()

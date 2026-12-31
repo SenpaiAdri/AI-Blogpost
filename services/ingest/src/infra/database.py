@@ -134,3 +134,149 @@ def get_approved_ai_commented_post_ids(client, post_ids: list) -> set:
         .execute()
     )
     return {str(row.get("post_id")) for row in (response.data or []) if row.get("post_id")}
+
+
+def enqueue_ingest_items(client, items: list[dict]) -> int:
+    """Insert unseen candidates into public.ingest_items, ignoring duplicate canonical_url rows."""
+    if not items:
+        return 0
+    response = (
+        client.from_("ingest_items")
+        .upsert(items, on_conflict="canonical_url", ignore_duplicates=True)
+        .execute()
+    )
+    return len(response.data or [])
+
+
+def claim_ingest_items(
+    client,
+    worker_id: str,
+    batch_size: int,
+    max_attempts: int = 3,
+    lease_seconds: int = 900,
+) -> list[dict]:
+    """Atomically claim queued items for processing via RPC."""
+    response = client.rpc(
+        "claim_ingest_items",
+        {
+            "p_worker_id": worker_id,
+            "p_batch_size": batch_size,
+            "p_max_attempts": max_attempts,
+            "p_lease_seconds": lease_seconds,
+        },
+    ).execute()
+    return response.data or []
+
+
+def update_ingest_item(client, item_id: str, fields: dict) -> dict | None:
+    """Update a row in public.ingest_items, stamping updated_at if omitted."""
+    payload = dict(fields)
+    payload.setdefault("updated_at", datetime.now(timezone.utc).isoformat())
+    response = client.from_("ingest_items").update(payload).eq("id", item_id).execute()
+    rows = response.data or []
+    return rows[0] if rows else None
+
+
+def find_cluster_primary(
+    client,
+    cluster_key: str,
+    exclude_id: str,
+    lookback_hours: int = 48,
+) -> dict | None:
+    """Find an existing primary ingest item for the same cluster within the lookback window."""
+    if not cluster_key:
+        return None
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).isoformat()
+    response = (
+        client.from_("ingest_items")
+        .select("id,title,url,source_name,status,relevance_score,secondary_sources,post_id,created_at")
+        .eq("cluster_key", cluster_key)
+        .neq("id", exclude_id)
+        .in_("status", ["SCORED", "DRAFTED", "PUBLISHED"])
+        .gte("created_at", cutoff)
+        .order("relevance_score", desc=True)
+        .order("created_at", desc=False)
+        .limit(1)
+        .execute()
+    )
+    rows = response.data or []
+    return rows[0] if rows else None
+
+
+def append_secondary_source(client, primary_row: dict, source: dict) -> None:
+    """Append a secondary source entry to a primary ingest item, deduped by URL."""
+    primary_id = primary_row.get("id")
+    raw_url = (source.get("url") or "").strip() if isinstance(source, dict) else ""
+    if not primary_id or not raw_url:
+        return
+
+    def _url_key(url: str) -> str:
+        cleaned = (url or "").strip()
+        return normalize_feed_url(cleaned) or cleaned
+
+    existing = list(primary_row.get("secondary_sources") or [])
+    seen_urls: set[str] = set()
+    if primary_row.get("url"):
+        seen_urls.add(_url_key(primary_row["url"]))
+    for entry in existing:
+        if isinstance(entry, dict) and entry.get("url"):
+            seen_urls.add(_url_key(entry["url"]))
+
+    if _url_key(raw_url) in seen_urls:
+        return
+
+    new_entry = dict(source)
+    new_entry["url"] = raw_url
+    updated = existing + [new_entry]
+    update_ingest_item(client, str(primary_id), {"secondary_sources": updated})
+    primary_row["secondary_sources"] = updated
+
+
+def get_post_id_by_ingest_item(client, ingest_item_id: str) -> str | None:
+    """Look up an existing post ID linked to a given ingest_item_id."""
+    if not ingest_item_id:
+        return None
+    response = (
+        client.from_("posts")
+        .select("id")
+        .eq("ingest_item_id", ingest_item_id)
+        .limit(1)
+        .execute()
+    )
+    rows = response.data or []
+    if rows and rows[0].get("id"):
+        return str(rows[0]["id"])
+    return None
+
+
+def get_daily_spend_usd(client, since_iso: str | None = None, page_size: int = 1000) -> float:
+    """Sum persisted AI generation cost_usd since since_iso (default: UTC start of today)."""
+    if since_iso is None:
+        now_utc = datetime.now(timezone.utc)
+        since_iso = now_utc.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+    total = 0.0
+    offset = 0
+    while True:
+        response = (
+            client.from_("ai_generation_logs")
+            .select("cost_usd")
+            .gte("created_at", since_iso)
+            .order("id")
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = response.data or []
+        for row in rows:
+            value = row.get("cost_usd")
+            if value is None:
+                continue
+            try:
+                total += float(value)
+            except (TypeError, ValueError):
+                continue
+        if len(rows) < page_size:
+            break
+        offset += page_size
+
+    return total

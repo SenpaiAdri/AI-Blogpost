@@ -14,6 +14,10 @@ def log_ai_generation_result(
     output_json: Optional[Dict[str, Any]] = None,
     failure_reason: Optional[str] = None,
     validated: bool = False,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    cost_usd: Optional[float] = None,
+    stage: Optional[str] = None,
 ) -> None:
     """Persist AI generation outcomes to public.ai_generation_logs."""
     try:
@@ -27,6 +31,10 @@ def log_ai_generation_result(
             "failure_reason": (failure_reason or "")[:2000] or None,
             "output_json": output_json,
             "validated": validated,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cost_usd": cost_usd,
+            "stage": stage[:64] if stage else None,
         }
         client.from_("ai_generation_logs").insert(payload).execute()
     except Exception as e:

@@ -18,7 +18,7 @@ from generation.json_recovery import recover_json
 from generation.normalization import finalize_result
 from generation.prompts import SYSTEM_PROMPT, build_user_prompt
 from infra.logger import get_logger
-from infra.metrics import cost_tracker, estimate_tokens
+from infra.metrics import calculate_cost_usd, cost_tracker, estimate_tokens
 
 logger = get_logger("generator")
 
@@ -27,6 +27,7 @@ OPENROUTER_API_KEY = os.getenv("OPEN_ROUTER_API_KEY")
 # Backward-compat alias (primary). Prefer OPENROUTER_PRIMARY_MODEL.
 OPENROUTER_MODEL = OPENROUTER_PRIMARY_MODEL
 _failure_reason = ContextVar("generation_failure", default="ai_generation_failed")
+_last_usage: ContextVar[Optional[Dict[str, Any]]] = ContextVar("generation_last_usage", default=None)
 
 def classify_provider_error(error: Exception) -> str:
     status = getattr(error, "status_code", None)
@@ -34,6 +35,40 @@ def classify_provider_error(error: Exception) -> str:
 
 def generation_failure_reason() -> str:
     return _failure_reason.get()
+
+
+def set_generation_failure_reason(reason: str) -> None:
+    _failure_reason.set(reason)
+
+
+def reset_generation_usage() -> None:
+    _last_usage.set(None)
+
+
+def record_generation_usage(input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+    in_tokens = max(int(input_tokens or 0), 0)
+    out_tokens = max(int(output_tokens or 0), 0)
+    cost = max(float(cost_usd or 0.0), 0.0)
+    previous = _last_usage.get()
+    if previous:
+        _last_usage.set({
+            "input_tokens": previous["input_tokens"] + in_tokens,
+            "output_tokens": previous["output_tokens"] + out_tokens,
+            "cost_usd": previous["cost_usd"] + cost,
+        })
+    else:
+        _last_usage.set({
+            "input_tokens": in_tokens,
+            "output_tokens": out_tokens,
+            "cost_usd": cost,
+        })
+
+
+def last_generation_usage() -> Dict[str, Any]:
+    usage = _last_usage.get()
+    if not usage or (not usage.get("input_tokens") and not usage.get("output_tokens") and not usage.get("cost_usd")):
+        return {}
+    return dict(usage)
 
 
 def generate_with_openrouter(
@@ -97,6 +132,8 @@ def generate_with_openrouter(
         if output_tokens is None:
             output_tokens = estimate_tokens(text)
         cost_tracker.track_request(model, input_tokens, output_tokens)
+        cost_usd = calculate_cost_usd(model, input_tokens, output_tokens)
+        record_generation_usage(input_tokens, output_tokens, cost_usd)
 
         result = recover_json(text)
         if not result:
@@ -104,7 +141,10 @@ def generate_with_openrouter(
             logger.warning("    Failed to parse JSON response")
             return None
 
-        return finalize_result(result, model, topic, source_name, source_url, input_tokens, output_tokens)
+        finalized = finalize_result(result, model, topic, source_name, source_url, input_tokens, output_tokens)
+        if finalized and isinstance(finalized.get("usage_metadata"), dict):
+            finalized["usage_metadata"]["cost_usd"] = cost_usd
+        return finalized
 
     except Exception as e:
         _failure_reason.set(classify_provider_error(e))
@@ -121,9 +161,11 @@ def generate_blog_post(
 ) -> Optional[Dict[str, Any]]:
     """Generate blog post via OpenRouter-only chain: primary, then fallback model."""
     _failure_reason.set("ai_generation_failed")
+    reset_generation_usage()
     logger.info(f"    Trying OpenRouter primary ({OPENROUTER_PRIMARY_MODEL})...")
 
     if not cost_tracker.should_continue():
+        _failure_reason.set("budget_exhausted")
         logger.warning("    Budget exhausted, skipping AI generation")
         return None
 
@@ -141,6 +183,7 @@ def generate_blog_post(
     logger.info(f"    Trying OpenRouter fallback ({OPENROUTER_FALLBACK_MODEL})...")
 
     if not cost_tracker.should_continue():
+        _failure_reason.set("budget_exhausted")
         logger.warning("    Budget exhausted, skipping fallback")
         return None
 

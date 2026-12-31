@@ -33,7 +33,8 @@ class PostInsertModel(BaseModel):
     source_url: List[SourceModel] = Field(..., min_length=1)
     tags: List[str] = Field(..., min_length=1, max_length=5)
     ai_model: Optional[str] = None
-    usage_metadata: Optional[Dict[str, int]] = None
+    ingest_item_id: Optional[str] = None
+    usage_metadata: Optional[Dict[str, Any]] = None
     is_published: bool = True
     published_at: Optional[str] = Field(default_factory=lambda: datetime.now().isoformat())
     # No cover images: avoids unlicensed hotlinking. Column stays nullable for

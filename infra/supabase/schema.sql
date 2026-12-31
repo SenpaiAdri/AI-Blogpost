@@ -41,13 +41,17 @@ create table if not exists public.ai_generation_logs (
   selected_model text,
   failure_reason text,
   output_json jsonb,
-  validated boolean not null default false
+  validated boolean not null default false,
+  input_tokens integer,
+  output_tokens integer,
+  cost_usd numeric(10,6),
+  stage text
 );
 
 create table if not exists public.post_moderation_events (
   id uuid primary key default gen_random_uuid(),
   post_id uuid not null references public.posts(id),
-  action text not null check (action in ('UNPUBLISH')),
+  action text not null check (action in ('UNPUBLISH', 'PUBLISH')),
   reason text,
   previous_is_published boolean not null,
   new_is_published boolean not null,
@@ -88,6 +92,10 @@ create index if not exists post_tags_tag_id_idx
 
 create index if not exists ai_generation_logs_created_at_idx
   on public.ai_generation_logs (created_at desc);
+
+create index if not exists ai_generation_logs_cost_created_at_idx
+  on public.ai_generation_logs (created_at)
+  where cost_usd is not null;
 
 create index if not exists post_moderation_events_post_id_idx
   on public.post_moderation_events (post_id);
@@ -253,3 +261,98 @@ CREATE POLICY admin_insert ON public.rss_sources FOR INSERT TO aiblogpost_admin 
 COMMIT;
 
 -- Column definitions reconciled to inspected production by migration 20261030131932.
+
+-- Level 2 durable ingestion queue, cost telemetry, and draft publish contract (migration 0006).
+create table if not exists public.ingest_items (
+  id uuid primary key default gen_random_uuid(),
+  canonical_url text not null unique,
+  url text not null,
+  source_name text not null,
+  title text not null,
+  snippet text,
+  published_at timestamptz,
+  status text not null default 'NEW' check (status in ('NEW', 'SCRAPED', 'SCORED', 'DRAFTED', 'PUBLISHED', 'SKIPPED', 'FAILED')),
+  cluster_key text,
+  secondary_sources jsonb not null default '[]'::jsonb,
+  scraped_content text,
+  relevance_score numeric(4,2),
+  score_reason text,
+  attempts integer not null default 0,
+  next_retry_at timestamptz,
+  locked_by text,
+  locked_at timestamptz,
+  last_error text,
+  post_id uuid references public.posts(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+comment on table public.ingest_items is
+  'Durable Level 2 ingestion queue. Written by the Python ingestion worker (service_role); read-only for admin.';
+
+create index if not exists ingest_items_status_retry_created_idx
+  on public.ingest_items (status, next_retry_at, created_at);
+
+create index if not exists ingest_items_cluster_key_idx
+  on public.ingest_items (cluster_key)
+  where cluster_key is not null;
+
+create index if not exists ingest_items_status_locked_at_idx
+  on public.ingest_items (status, locked_at);
+
+alter table public.posts
+  add column if not exists ingest_item_id uuid unique references public.ingest_items(id) on delete set null;
+
+revoke all on public.ingest_items from PUBLIC, anon, authenticated;
+grant all on public.ingest_items to service_role;
+grant select on public.ingest_items to aiblogpost_admin;
+grant update (published_at) on public.posts to aiblogpost_admin;
+
+alter table public.ingest_items enable row level security;
+drop policy if exists public_deny on public.ingest_items;
+create policy public_deny on public.ingest_items as restrictive for all to anon, authenticated using (false) with check (false);
+drop policy if exists admin_read on public.ingest_items;
+create policy admin_read on public.ingest_items for select to aiblogpost_admin using (true);
+
+create or replace function public.claim_ingest_items(
+  p_worker_id text,
+  p_batch_size integer default 5,
+  p_max_attempts integer default 3,
+  p_lease_seconds integer default 900
+)
+returns setof public.ingest_items
+language sql
+security invoker
+set search_path = public
+as $$
+  with candidates as (
+    select id
+    from public.ingest_items
+    where (
+      status in ('NEW', 'SCRAPED', 'SCORED')
+      or (
+        status = 'FAILED'
+        and attempts < p_max_attempts
+        and (next_retry_at is null or next_retry_at <= now())
+      )
+    )
+    and (
+      locked_at is null
+      or locked_at < now() - make_interval(secs => p_lease_seconds)
+    )
+    order by published_at desc nulls last, created_at asc
+    limit greatest(p_batch_size, 0)
+    for update skip locked
+  )
+  update public.ingest_items i
+  set
+    locked_by = p_worker_id,
+    locked_at = now(),
+    updated_at = now()
+  from candidates c
+  where i.id = c.id
+  returning i.*;
+$$;
+
+revoke all on function public.claim_ingest_items(text, integer, integer, integer) from PUBLIC, anon, authenticated;
+grant execute on function public.claim_ingest_items(text, integer, integer, integer) to service_role;
