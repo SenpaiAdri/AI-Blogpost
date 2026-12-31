@@ -16,37 +16,50 @@ export type Database = {
     Tables: {
       ai_generation_logs: {
         Row: {
+          cost_usd: number | null
           created_at: string
           failure_reason: string | null
           id: string
+          input_tokens: number | null
           output_json: Json | null
+          output_tokens: number | null
           selected_model: string | null
           source_name: string
           source_url: string
+          stage: string | null
           status: string
           topic: string
           validated: boolean
         }
+        ComputedFields: never
         Insert: {
+          cost_usd?: number | null
           created_at?: string
           failure_reason?: string | null
           id?: string
+          input_tokens?: number | null
           output_json?: Json | null
+          output_tokens?: number | null
           selected_model?: string | null
           source_name: string
           source_url: string
+          stage?: string | null
           status: string
           topic: string
           validated?: boolean
         }
         Update: {
+          cost_usd?: number | null
           created_at?: string
           failure_reason?: string | null
           id?: string
+          input_tokens?: number | null
           output_json?: Json | null
+          output_tokens?: number | null
           selected_model?: string | null
           source_name?: string
           source_url?: string
+          stage?: string | null
           status?: string
           topic?: string
           validated?: boolean
@@ -68,6 +81,7 @@ export type Database = {
           post_id: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           ai_model?: string | null
           author_name?: string | null
@@ -113,6 +127,87 @@ export type Database = {
           },
         ]
       }
+      ingest_items: {
+        Row: {
+          attempts: number
+          canonical_url: string
+          cluster_key: string | null
+          created_at: string
+          id: string
+          last_error: string | null
+          locked_at: string | null
+          locked_by: string | null
+          next_retry_at: string | null
+          post_id: string | null
+          published_at: string | null
+          relevance_score: number | null
+          score_reason: string | null
+          scraped_content: string | null
+          secondary_sources: NonNullable<Json>
+          snippet: string | null
+          source_name: string
+          status: string
+          title: string
+          updated_at: string
+          url: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          canonical_url: string
+          cluster_key?: string | null
+          created_at?: string
+          id?: string
+          last_error?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          next_retry_at?: string | null
+          post_id?: string | null
+          published_at?: string | null
+          relevance_score?: number | null
+          score_reason?: string | null
+          scraped_content?: string | null
+          secondary_sources?: NonNullable<Json>
+          snippet?: string | null
+          source_name: string
+          status?: string
+          title: string
+          updated_at?: string
+          url: string
+        }
+        Update: {
+          attempts?: number
+          canonical_url?: string
+          cluster_key?: string | null
+          created_at?: string
+          id?: string
+          last_error?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          next_retry_at?: string | null
+          post_id?: string | null
+          published_at?: string | null
+          relevance_score?: number | null
+          score_reason?: string | null
+          scraped_content?: string | null
+          secondary_sources?: NonNullable<Json>
+          snippet?: string | null
+          source_name?: string
+          status?: string
+          title?: string
+          updated_at?: string
+          url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ingest_items_post_id_fkey"
+            columns: ["post_id"]
+            isOneToOne: false
+            referencedRelation: "posts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       post_moderation_events: {
         Row: {
           action: string
@@ -124,6 +219,7 @@ export type Database = {
           previous_is_published: boolean
           reason: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           created_at?: string
@@ -159,6 +255,7 @@ export type Database = {
           post_id: string
           tag_id: number
         }
+        ComputedFields: never
         Insert: {
           post_id: string
           tag_id: number
@@ -192,6 +289,7 @@ export type Database = {
           created_at: string
           excerpt: string | null
           id: string
+          ingest_item_id: string | null
           is_published: boolean | null
           published_at: string | null
           slug: string
@@ -200,6 +298,7 @@ export type Database = {
           tldr: Json | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           ai_model?: string | null
           content?: string | null
@@ -207,6 +306,7 @@ export type Database = {
           created_at?: string
           excerpt?: string | null
           id?: string
+          ingest_item_id?: string | null
           is_published?: boolean | null
           published_at?: string | null
           slug: string
@@ -222,6 +322,7 @@ export type Database = {
           created_at?: string
           excerpt?: string | null
           id?: string
+          ingest_item_id?: string | null
           is_published?: boolean | null
           published_at?: string | null
           slug?: string
@@ -230,7 +331,15 @@ export type Database = {
           tldr?: Json | null
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "posts_ingest_item_id_fkey"
+            columns: ["ingest_item_id"]
+            isOneToOne: true
+            referencedRelation: "ingest_items"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       rss_sources: {
         Row: {
@@ -242,6 +351,7 @@ export type Database = {
           name: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           error_count?: number | null
@@ -268,6 +378,7 @@ export type Database = {
           name: string
           slug: string
         }
+        ComputedFields: never
         Insert: {
           id?: number
           name: string
@@ -293,6 +404,7 @@ export type Database = {
           status: string
           weight: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by: string
@@ -324,7 +436,43 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      claim_ingest_items: {
+        Args: {
+          p_batch_size?: number
+          p_lease_seconds?: number
+          p_max_attempts?: number
+          p_worker_id: string
+        }
+        Returns: {
+          attempts: number
+          canonical_url: string
+          cluster_key: string | null
+          created_at: string
+          id: string
+          last_error: string | null
+          locked_at: string | null
+          locked_by: string | null
+          next_retry_at: string | null
+          post_id: string | null
+          published_at: string | null
+          relevance_score: number | null
+          score_reason: string | null
+          scraped_content: string | null
+          secondary_sources: NonNullable<Json>
+          snippet: string | null
+          source_name: string
+          status: string
+          title: string
+          updated_at: string
+          url: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "ingest_items"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
     }
     Enums: {
       [_ in never]: never

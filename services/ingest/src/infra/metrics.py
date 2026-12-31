@@ -1,6 +1,6 @@
 from typing import Dict, Optional, Callable, Any
 from datetime import datetime, timedelta
-from config import DAILY_BUDGET_LIMIT
+from config import COST_PER_MILLION_TOKENS, DAILY_BUDGET_LIMIT
 from infra.logger import get_logger
 
 logger = get_logger("metrics")
@@ -64,8 +64,21 @@ def register_summary_provider(name: str, provider: Callable[[], Dict[str, Any]])
     _SUMMARY_PROVIDERS[name] = provider
 
 
+def calculate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Calculate USD cost for a request using TOKEN_PRICING or fallback rate."""
+    in_tokens = max(int(input_tokens or 0), 0)
+    out_tokens = max(int(output_tokens or 0), 0)
+    pricing = TOKEN_PRICING.get(model)
+    if pricing:
+        input_cost = (in_tokens / 1_000_000) * pricing["input"]
+        output_cost = (out_tokens / 1_000_000) * pricing["output"]
+        return input_cost + output_cost
+    return ((in_tokens + out_tokens) / 1_000_000) * COST_PER_MILLION_TOKENS
+
+
 class CostTracker:
     def __init__(self):
+        self.baseline_spend_usd: float = 0.0
         self.run_stats = {
             "total_requests": 0,
             "successful_requests": 0,
@@ -77,26 +90,31 @@ class CostTracker:
             "start_time": datetime.now()
         }
 
-    def track_request(self, model: str, input_tokens: int, output_tokens: int) -> None:
-        """Track an AI API request and calculate cost."""
+    def set_baseline_spend(self, amount_usd: float) -> None:
+        """Set persisted UTC daily spend recorded before this run began."""
+        self.baseline_spend_usd = max(float(amount_usd or 0.0), 0.0)
+
+    def get_effective_daily_spend(self) -> float:
+        """Return persisted baseline spend plus this run's accrued cost."""
+        return self.baseline_spend_usd + self.run_stats["total_cost"]
+
+    def track_request(self, model: str, input_tokens: int, output_tokens: int) -> float:
+        """Track an AI API request, calculate cost, and return the request cost in USD."""
         self.run_stats["total_requests"] += 1
         self.run_stats["successful_requests"] += 1
         self.run_stats["total_input_tokens"] += input_tokens
         self.run_stats["total_output_tokens"] += output_tokens
 
-        pricing = TOKEN_PRICING.get(model)
-        if pricing:
-            input_cost = (input_tokens / 1_000_000) * pricing["input"]
-            output_cost = (output_tokens / 1_000_000) * pricing["output"]
-            request_cost = input_cost + output_cost
-            self.run_stats["total_cost"] += request_cost
+        request_cost = calculate_cost_usd(model, input_tokens, output_tokens)
+        self.run_stats["total_cost"] += request_cost
 
-            if model not in self.run_stats["models_used"]:
-                self.run_stats["models_used"][model] = {"requests": 0, "cost": 0.0}
-            self.run_stats["models_used"][model]["requests"] += 1
-            self.run_stats["models_used"][model]["cost"] += request_cost
+        if model not in self.run_stats["models_used"]:
+            self.run_stats["models_used"][model] = {"requests": 0, "cost": 0.0}
+        self.run_stats["models_used"][model]["requests"] += 1
+        self.run_stats["models_used"][model]["cost"] += request_cost
 
-            logger.debug(f"    {model}: {input_tokens} in, {output_tokens} out, ${request_cost:.4f}")
+        logger.debug(f"    {model}: {input_tokens} in, {output_tokens} out, ${request_cost:.4f}")
+        return request_cost
 
     def track_failure(self, model: str) -> None:
         """Track a failed API request."""
@@ -114,18 +132,19 @@ class CostTracker:
         return self.run_stats["total_cost"]
 
     def is_over_budget(self) -> bool:
-        """Check if we've exceeded the daily budget."""
+        """Check if we've exceeded the daily budget (baseline + current run)."""
         if DAILY_BUDGET_LIMIT <= 0:
             return False
-        return self.run_stats["total_cost"] >= DAILY_BUDGET_LIMIT
+        return self.get_effective_daily_spend() >= DAILY_BUDGET_LIMIT
 
     def should_continue(self) -> bool:
-        """Determine if pipeline should continue based on budget."""
+        """Determine if pipeline should continue based on daily budget."""
         if DAILY_BUDGET_LIMIT <= 0:
             return True
-        remaining = DAILY_BUDGET_LIMIT - self.run_stats["total_cost"]
+        effective_spend = self.get_effective_daily_spend()
+        remaining = DAILY_BUDGET_LIMIT - effective_spend
         if remaining <= 0:
-            logger.warning(f"Budget exhausted (${self.run_stats['total_cost']:.2f}/{DAILY_BUDGET_LIMIT}), stopping early")
+            logger.warning(f"Budget exhausted (${effective_spend:.4f}/{DAILY_BUDGET_LIMIT}), stopping early")
             return False
 
         if remaining < 0.50:
@@ -144,6 +163,8 @@ class CostTracker:
             "total_input_tokens": self.run_stats["total_input_tokens"],
             "total_output_tokens": self.run_stats["total_output_tokens"],
             "total_cost_usd": round(self.run_stats["total_cost"], 4),
+            "baseline_spend_usd": round(self.baseline_spend_usd, 4),
+            "effective_daily_spend_usd": round(self.get_effective_daily_spend(), 4),
             "models": self.run_stats["models_used"]
         }
         extra_sections: Dict[str, Dict[str, Any]] = {}

@@ -18,7 +18,7 @@ from generation.json_recovery import recover_json
 from generation.normalization import finalize_result
 from generation.prompts import SYSTEM_PROMPT, build_user_prompt
 from infra.logger import get_logger
-from infra.metrics import cost_tracker, estimate_tokens
+from infra.metrics import calculate_cost_usd, cost_tracker, estimate_tokens
 
 logger = get_logger("generator")
 
@@ -34,6 +34,10 @@ def classify_provider_error(error: Exception) -> str:
 
 def generation_failure_reason() -> str:
     return _failure_reason.get()
+
+
+def set_generation_failure_reason(reason: str) -> None:
+    _failure_reason.set(reason)
 
 
 def generate_with_openrouter(
@@ -104,7 +108,10 @@ def generate_with_openrouter(
             logger.warning("    Failed to parse JSON response")
             return None
 
-        return finalize_result(result, model, topic, source_name, source_url, input_tokens, output_tokens)
+        finalized = finalize_result(result, model, topic, source_name, source_url, input_tokens, output_tokens)
+        if finalized and isinstance(finalized.get("usage_metadata"), dict):
+            finalized["usage_metadata"]["cost_usd"] = calculate_cost_usd(model, input_tokens, output_tokens)
+        return finalized
 
     except Exception as e:
         _failure_reason.set(classify_provider_error(e))

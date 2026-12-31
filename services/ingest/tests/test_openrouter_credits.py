@@ -109,39 +109,46 @@ class CreditCheckTests(unittest.TestCase):
 
 
 class PipelineCreditTests(unittest.TestCase):
-    def run_pipeline(self, credit_check, outcomes=None, items=None):
+    def run_pipeline(self, credit_check, queue_result=None, stage="all"):
         with ExitStack() as stack:
-            news_items = items if items is not None else [
-                MagicMock(title=title, source="Feed", link=f"https://example.com/{i}")
-                for i, title in enumerate(("One", "Two", "Three"), 1)
-            ]
+            outcome = queue_result or {
+                "claimed": 3,
+                "scored_skipped": 0,
+                "clustered_skipped": 0,
+                "drafted": 1,
+                "published": 2,
+                "retried_failed": 0,
+                "budget_stopped_early": False,
+                "note": None,
+            }
             mocks = {}
             for name, value in {
                 "validate_environment": True,
                 "get_supabase_client": MagicMock(),
                 "get_active_topic_guidance": [],
                 "get_active_rss_sources": [],
-                "get_latest_news": news_items,
                 "get_all_existing_urls": set(),
+                "get_daily_spend_usd": 0.0,
+                "run_discover": 3,
             }.items():
                 mocks[name] = stack.enter_context(patch.object(orchestrator, name, return_value=value))
-            stack.enter_context(patch.object(orchestrator.cost_tracker, "should_continue", return_value=True))
-            stack.enter_context(patch.object(orchestrator.time, "sleep"))
+            stack.enter_context(patch.object(orchestrator.cost_tracker, "set_baseline_spend"))
+            stack.enter_context(patch.object(orchestrator.cost_tracker, "get_effective_daily_spend", return_value=0.0))
             if isinstance(credit_check, Exception):
                 check = stack.enter_context(patch.object(orchestrator, "check_available_credits", side_effect=credit_check))
             else:
                 check = stack.enter_context(patch.object(orchestrator, "check_available_credits", return_value=credit_check))
-            process = stack.enter_context(patch.object(orchestrator, "process_news_item", return_value=True, side_effect=outcomes))
+            process = stack.enter_context(patch.object(orchestrator, "run_process_queue", return_value=outcome))
             summary = stack.enter_context(patch.object(orchestrator, "log_summary"))
             llm_client._failure_reason.set("ai_generation_failed")
-            orchestrator.main()
+            orchestrator.main(stage=stage)
             return check, process, mocks, summary.call_args.args[0]
 
     def test_low_credits_stop_before_supabase_and_fetch(self):
         check, process, mocks, summary = self.run_pipeline(credits.CreditCheckError("insufficient_credits"))
         self.assertEqual(check.call_count, 1)
         mocks["get_supabase_client"].assert_not_called()
-        mocks["get_latest_news"].assert_not_called()
+        mocks["run_discover"].assert_not_called()
         process.assert_not_called()
         self.assertEqual(summary["new_posts_saved"], 0)
         self.assertEqual(summary["note"], "insufficient_credits")
@@ -155,22 +162,23 @@ class PipelineCreditTests(unittest.TestCase):
     def test_credit_check_runs_once_per_run(self):
         check, process, _, summary = self.run_pipeline(1.0)
         self.assertEqual(check.call_count, 1)
-        self.assertEqual(process.call_count, 3)
+        self.assertEqual(process.call_count, 1)
         self.assertEqual(summary["new_posts_saved"], 3)
 
     def test_402_stops_subsequent_items_and_keeps_already_saved_count(self):
-        count = 0
-        def process_item(*args, **kwargs):
-            nonlocal count
-            count += 1
-            if count == 1:
-                return True
-            llm_client._failure_reason.set("insufficient_credits")
-            kwargs["run_stats"]["failed_ai"] = 1
-            return False
-        check, process, _, summary = self.run_pipeline(1.0, outcomes=process_item)
+        outcome = {
+            "claimed": 3,
+            "scored_skipped": 0,
+            "clustered_skipped": 0,
+            "drafted": 0,
+            "published": 1,
+            "retried_failed": 0,
+            "budget_stopped_early": True,
+            "note": "insufficient_credits",
+        }
+        check, process, _, summary = self.run_pipeline(1.0, queue_result=outcome)
         self.assertEqual(check.call_count, 1)
-        self.assertEqual(process.call_count, 2)
+        self.assertEqual(process.call_count, 1)
         self.assertEqual(summary["new_posts_saved"], 1)
         self.assertEqual(summary["note"], "insufficient_credits")
         self.assertTrue(summary["budget_stopped_early"])

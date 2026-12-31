@@ -42,10 +42,18 @@ def build_summary(
     batch_insert_ok: Optional[bool] = None,
     selected_items: Optional[List[NewsItem]] = None,
     note: Optional[str] = None,
+    stage: Optional[str] = None,
+    daily_spend_usd: Optional[float] = None,
 ) -> Dict:
     """Build the JSON-serializable pipeline_summary payload."""
+    if daily_spend_usd is None:
+        if hasattr(cost_tracker, "get_effective_daily_spend"):
+            daily_spend_usd = cost_tracker.get_effective_daily_spend()
+        else:
+            daily_spend_usd = cost_tracker.get_current_cost()
+
     summary: Dict = {
-        "schema_version": 1,
+        "schema_version": 2,
         "started_at": started_at,
         "finished_at": finished_at,
         "candidates": candidates,
@@ -54,6 +62,14 @@ def build_summary(
         "budget_stopped_early": budget_stopped_early,
         "batch_insert_ok": batch_insert_ok,
         "estimated_cost_usd": round(cost_tracker.get_current_cost(), 6),
+        "daily_spend_usd": round(float(daily_spend_usd), 6),
+        "discovered": run_stats.get("discovered", 0),
+        "claimed": run_stats.get("claimed", 0),
+        "scored_skipped": run_stats.get("scored_skipped", 0),
+        "clustered_skipped": run_stats.get("clustered_skipped", 0),
+        "drafted": run_stats.get("drafted", 0),
+        "published": run_stats.get("published", 0),
+        "retried_failed": run_stats.get("retried_failed", 0),
         "skipped_invalid_url": run_stats.get("skipped_invalid_url", 0),
         "skipped_duplicate_url": run_stats.get("skipped_duplicate_url", 0),
         "generated_ok": run_stats.get("generated_ok", 0),
@@ -62,6 +78,8 @@ def build_summary(
         "processing_errors": run_stats.get("processing_errors", 0),
         "credit_check_errors": run_stats.get("credit_check_errors", 0),
     }
+    if stage is not None:
+        summary["stage"] = stage
     if selected_items is not None:
         summary["selected_by_source"] = source_distribution(selected_items)
     if note is not None:
@@ -79,6 +97,14 @@ def log_summary(summary: Dict) -> None:
         lines = [
             "## Ingestion summary",
             f"- Saved posts: {summary.get('new_posts_saved', 0)}",
+            f"- Discovered: {summary.get('discovered', 0)}",
+            f"- Claimed: {summary.get('claimed', 0)}",
+            f"- Drafted: {summary.get('drafted', 0)}",
+            f"- Published: {summary.get('published', 0)}",
+            f"- Skipped (low score): {summary.get('scored_skipped', 0)}",
+            f"- Skipped (clustered): {summary.get('clustered_skipped', 0)}",
+            f"- Retried/failed: {summary.get('retried_failed', 0)}",
+            f"- Daily spend (USD): {summary.get('daily_spend_usd', 0)}",
             f"- AI failures: {summary.get('failed_ai', 0)}",
             f"- Validation failures: {summary.get('failed_validation', 0)}",
             f"- Processing errors: {summary.get('processing_errors', 0)}",
