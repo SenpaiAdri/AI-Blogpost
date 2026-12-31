@@ -68,14 +68,24 @@ export const getTagBySlug = cache(async (slug: string): Promise<Tag | null> => {
         .eq("slug", slug.trim().toLowerCase())
         .maybeSingle();
 
-    if (error || !data) {
+    if (error) {
+        console.error("Error fetching tag by slug:", error);
+        throw new Error(`Failed to fetch tag by slug: ${error.message}`);
+    }
+    if (!data) {
         return null;
     }
     return data as Tag;
 });
 
 export async function getPostsByTagSlug(tagSlug: string): Promise<Post[]> {
-    const tag = await getTagBySlug(tagSlug);
+    let tag: Tag | null;
+    try {
+        tag = await getTagBySlug(tagSlug);
+    } catch (error) {
+        console.error("Error resolving tag for posts:", error);
+        return [];
+    }
     if (!tag) {
         return [];
     }
@@ -142,7 +152,7 @@ async function fetchTagsWithPostCounts(): Promise<TagWithCount[]> {
 
     if (error || !tagData) {
         console.error("Error fetching tags:", error);
-        return [];
+        throw new Error(`Failed to fetch tags: ${error?.message ?? "no data"}`);
     }
 
     const tags = tagData as unknown as Tag[];
@@ -159,7 +169,7 @@ async function fetchTagsWithPostCounts(): Promise<TagWithCount[]> {
 
     if (linkErr) {
         console.error("Error fetching tag counts:", linkErr);
-        return [];
+        throw new Error(`Failed to fetch tag counts: ${linkErr.message}`);
     }
 
     const countMap = new Map<string, number>();
@@ -229,7 +239,7 @@ async function fetchRelatedPosts(postId: string, tagIds: Tag['id'][]): Promise<R
 
     if (error) {
         console.error("Error fetching related posts:", error);
-        return [];
+        throw new Error(`Failed to fetch related posts: ${error.message}`);
     }
 
     const candidates = (data ?? []).map(row => ({
@@ -240,11 +250,23 @@ async function fetchRelatedPosts(postId: string, tagIds: Tag['id'][]): Promise<R
     return rankRelatedPosts(candidates, postId, tagIds);
 }
 
-export const getRelatedPosts = unstable_cache(
+const getCachedRelatedPosts = unstable_cache(
     fetchRelatedPosts,
     ["related-posts"],
     { revalidate: 600, tags: ["posts", "tags"] }
 );
+
+export async function getRelatedPosts(
+    postId: string,
+    tagIds: Tag['id'][]
+): Promise<RelatedPost[]> {
+    try {
+        return await getCachedRelatedPosts(postId, tagIds);
+    } catch (err) {
+        console.error("Failed to load related posts:", err);
+        return [];
+    }
+}
 
 // Top-level approved comments only (parent_id IS NULL): v1 rows are AI notes,
 // later this same feed mixes in top-level human comments with no query change.
@@ -263,7 +285,7 @@ async function fetchApprovedComments(postId: string): Promise<Comment[]> {
 
     if (error) {
         console.error("Error fetching comments:", error);
-        return [];
+        throw new Error(`Failed to fetch comments: ${error.message}`);
     }
 
     return (data || []) as Comment[];
@@ -271,11 +293,20 @@ async function fetchApprovedComments(postId: string): Promise<Comment[]> {
 
 // Cross-request cache (10-min TTL matches ISR revalidate): comments change
 // only when the scheduled worker runs (2-3x weekly), so this is safe.
-export const getApprovedComments = unstable_cache(
+const getCachedApprovedComments = unstable_cache(
     fetchApprovedComments,
     ["approved-comments"],
     { revalidate: 600, tags: ["comments"] }
 );
+
+export async function getApprovedComments(postId: string): Promise<Comment[]> {
+    try {
+        return await getCachedApprovedComments(postId);
+    } catch (err) {
+        console.error("Failed to load comments:", err);
+        return [];
+    }
+}
 
 async function fetchPaginatedPosts(
     offset: number,
@@ -304,10 +335,11 @@ async function fetchPaginatedPosts(
             .select("post_id")
             .eq("tag_id", tag.id);
 
-        if (linkErr || !links?.length) {
-            if (linkErr) {
-                console.error("Error fetching post links by tag:", linkErr);
-            }
+        if (linkErr) {
+            console.error("Error fetching post links by tag:", linkErr);
+            throw new Error(`Failed to fetch post links by tag: ${linkErr.message}`);
+        }
+        if (!links?.length) {
             return { posts: [], hasMore: false };
         }
 
@@ -318,7 +350,7 @@ async function fetchPaginatedPosts(
 
     if (error) {
         console.error("Error fetching paginated posts:", error);
-        return { posts: [], hasMore: false };
+        throw new Error(`Failed to fetch paginated posts: ${error.message}`);
     }
 
     const rows = (rawPosts || []) as unknown as PostRow[];
