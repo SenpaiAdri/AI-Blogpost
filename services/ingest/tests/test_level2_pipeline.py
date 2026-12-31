@@ -14,7 +14,9 @@ if "openai" not in sys.modules:
     sys.modules["openai"] = openai_module
 
 import main as cli_main
+from config import SOURCE_CHAR_LIMIT
 from generation import llm_client
+from generation.prompts import build_user_prompt
 from pipeline import discover, formatting, orchestrator, persistence, process_queue
 from selection import scoring
 from selection.models import NewsItem
@@ -112,6 +114,31 @@ class ScoringAndGroundingTests(unittest.TestCase):
         self.assertIsNone(res)
         self.assertEqual(llm_client.generation_failure_reason(), "insufficient_credits")
 
+    def test_score_candidate_records_usage_on_failed_json_parse(self):
+        fake_msg = MagicMock(content="not valid json {{{")
+        fake_response = MagicMock(
+            choices=[MagicMock(message=fake_msg)],
+            usage=MagicMock(prompt_tokens=250, completion_tokens=90),
+        )
+        fake_client = MagicMock()
+        fake_client.chat.completions.create.return_value = fake_response
+
+        with (
+            patch.object(scoring, "OPENROUTER_API_KEY", "test-key"),
+            patch.object(scoring, "OpenAI", return_value=fake_client),
+            patch.object(scoring.cost_tracker, "should_continue", return_value=True),
+            patch.object(scoring.cost_tracker, "track_request"),
+            patch.object(scoring, "calculate_cost_usd", return_value=0.000042),
+        ):
+            res = scoring.score_candidate("Title", "Src", "Snippet", "Body")
+
+        self.assertIsNone(res)
+        self.assertEqual(llm_client.generation_failure_reason(), "invalid_ai_output")
+        self.assertEqual(
+            llm_client.last_generation_usage(),
+            {"input_tokens": 250, "output_tokens": 90, "cost_usd": 0.000042},
+        )
+
 
 class LlmClientCostMetadataTests(unittest.TestCase):
     def test_generate_with_openrouter_attaches_cost_usd(self):
@@ -146,6 +173,38 @@ class LlmClientCostMetadataTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["usage_metadata"]["cost_usd"], 0.000155)
 
+    def test_generate_blog_post_accumulates_usage_across_failed_json_parses(self):
+        bad_response_1 = MagicMock(
+            choices=[MagicMock(message=MagicMock(content="broken primary json", refusal=None), finish_reason="stop")],
+            usage=MagicMock(prompt_tokens=1000, completion_tokens=300),
+        )
+        bad_response_2 = MagicMock(
+            choices=[MagicMock(message=MagicMock(content="broken fallback json", refusal=None), finish_reason="stop")],
+            usage=MagicMock(prompt_tokens=900, completion_tokens=200),
+        )
+        fake_client = MagicMock()
+        fake_client.chat.completions.create.side_effect = [bad_response_1, bad_response_2]
+
+        with (
+            patch.object(llm_client, "OPENROUTER_API_KEY", "test-key"),
+            patch.object(llm_client, "OpenAI", return_value=fake_client),
+            patch.object(llm_client.cost_tracker, "should_continue", return_value=True),
+            patch.object(llm_client.cost_tracker, "track_request"),
+            patch.object(llm_client, "calculate_cost_usd", side_effect=[0.0001, 0.0002]),
+        ):
+            result = llm_client.generate_blog_post(
+                topic="Topic",
+                article_content="Source text",
+                source_name="Example",
+                source_url="https://example.com/post",
+            )
+
+        self.assertIsNone(result)
+        usage = llm_client.last_generation_usage()
+        self.assertEqual(usage["input_tokens"], 1900)
+        self.assertEqual(usage["output_tokens"], 500)
+        self.assertAlmostEqual(usage["cost_usd"], 0.0003)
+
 
 class FormattingAndPersistenceTests(unittest.TestCase):
     def test_format_context_includes_secondary_sources(self):
@@ -166,6 +225,44 @@ class FormattingAndPersistenceTests(unittest.TestCase):
         )
         self.assertIn("Additional Coverage:", context)
         self.assertIn("OtherOutlet: Follow-up angle (https://other.example/story)", context)
+
+    def test_format_context_preserves_secondary_sources_within_limit(self):
+        item = NewsItem(
+            title="Primary Story",
+            link="https://example.com/primary",
+            snippet="Snippet",
+            source="Example",
+            pub_date=datetime(2026, 12, 1, 10, 0, 0),
+        )
+        long_article = "Detailed technical reporting sentence. " * 400  # > 12,000 chars
+        secondaries = [
+            {
+                "name": f"Outlet{i}",
+                "title": f"Coverage angle {i} " + ("x" * 120),
+                "url": f"https://outlet{i}.example/story",
+            }
+            for i in range(8)
+        ]
+        context = formatting.format_context_for_ai(
+            item,
+            long_article,
+            source_name="Example",
+            secondary_sources=secondaries,
+        )
+        self.assertLessEqual(len(context), SOURCE_CHAR_LIMIT)
+        self.assertIn("Additional Coverage:", context)
+        self.assertIn("Outlet0:", context)
+        self.assertNotIn("Outlet5:", context)
+
+        prompt = build_user_prompt(
+            topic=item.title,
+            article_content=context,
+            source_name="Example",
+            source_url=item.link,
+            source_char_limit=SOURCE_CHAR_LIMIT,
+        )
+        self.assertIn("Additional Coverage:", prompt)
+        self.assertIn("https://outlet0.example/story", prompt)
 
     def test_save_post_returning_id_recovers_existing_id_on_duplicate_error(self):
         client = MagicMock()
@@ -458,6 +555,260 @@ class ProcessQueueTests(unittest.TestCase):
         self.assertEqual(updates[-1][1]["status"], "DRAFTED")
         self.assertIsNone(updates[-1][1]["locked_by"])
 
+    def test_two_pass_same_batch_clustering_enriches_primary_before_generation(self):
+        item1 = self._base_item(
+            id="item-1",
+            url="https://outlet1.example/story",
+            canonical_url="https://outlet1.example/story",
+            source_name="Outlet One",
+            title="Major AI Release",
+            scraped_content="Full primary article body.",
+        )
+        item2 = self._base_item(
+            id="item-2",
+            url="https://outlet2.example/story",
+            canonical_url="https://outlet2.example/story",
+            source_name="Outlet Two",
+            title="Second Take on Major AI Release",
+            scraped_content="Secondary article body.",
+        )
+        updates = []
+        primary_state = {"id": "item-1", "secondary_sources": []}
+
+        def fake_find_primary(_client, cluster_key, exclude_id, lookback_hours):
+            if exclude_id == "item-1":
+                return None
+            return primary_state
+
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=[item1, item2]),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(process_queue, "score_candidate", side_effect=[
+                {
+                    "score": 8.5,
+                    "reason": "Big release",
+                    "story_signature": "major ai release",
+                    "cluster_key": "ai-major-release",
+                    "model": "score-model",
+                    "input_tokens": 80,
+                    "output_tokens": 20,
+                    "cost_usd": 0.00001,
+                },
+                {
+                    "score": 7.8,
+                    "reason": "Same release",
+                    "story_signature": "major ai release",
+                    "cluster_key": "ai-major-release",
+                    "model": "score-model",
+                    "input_tokens": 85,
+                    "output_tokens": 22,
+                    "cost_usd": 0.00001,
+                },
+            ]),
+            patch.object(process_queue, "find_cluster_primary", side_effect=fake_find_primary),
+            patch.object(process_queue, "append_secondary_source") as attach,
+            patch.object(
+                process_queue,
+                "generate_blog_post",
+                return_value=_valid_post_payload(source_url="https://outlet1.example/story"),
+            ) as gen,
+            patch.object(process_queue, "save_post_returning_id", return_value="post-1"),
+            patch.object(process_queue, "log_ai_generation_result"),
+            patch.object(process_queue, "update_ingest_item", side_effect=lambda _c, i, f: updates.append((i, f))),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        self.assertEqual(outcome["clustered_skipped"], 1)
+        self.assertEqual(outcome["published"], 1)
+        attach.assert_called_once()
+        gen.assert_called_once()
+        gen_context = gen.call_args.kwargs["article_content"]
+        self.assertIn("Additional Coverage:", gen_context)
+        self.assertIn("Second Take on Major AI Release", gen_context)
+        self.assertIn("https://outlet2.example/story", gen_context)
+
+    def test_retry_cluster_recheck_skips_prescored_duplicate_without_generating(self):
+        item = self._base_item(
+            id="item-retry",
+            status="FAILED",
+            scraped_content="Cached body",
+            relevance_score=7.5,
+            cluster_key="ai-major-release",
+            attempts=1,
+        )
+        primary = {"id": "primary-77", "secondary_sources": []}
+        updates = []
+        stats = {}
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=[item]),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(process_queue, "score_candidate") as scorer,
+            patch.object(process_queue, "find_cluster_primary", return_value=primary) as find_primary,
+            patch.object(process_queue, "append_secondary_source") as attach,
+            patch.object(process_queue, "generate_blog_post") as gen,
+            patch.object(process_queue, "update_ingest_item", side_effect=lambda _c, i, f: updates.append((i, f))),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), stats)
+
+        scorer.assert_not_called()
+        gen.assert_not_called()
+        find_primary.assert_called_once()
+        attach.assert_called_once()
+        self.assertEqual(outcome["clustered_skipped"], 1)
+        self.assertEqual(stats["clustered_skipped"], 1)
+        self.assertEqual(updates[-1][1]["status"], "SKIPPED")
+        self.assertEqual(updates[-1][1]["score_reason"], "clustered_duplicate:primary-77")
+        self.assertIsNone(updates[-1][1]["locked_by"])
+
+    def test_save_post_failure_still_logs_generation_cost(self):
+        item = self._base_item(status="SCORED", scraped_content="Cached body", relevance_score=7.5)
+        updates = []
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=[item]),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(process_queue, "generate_blog_post", return_value=_valid_post_payload()),
+            patch.object(process_queue, "save_post_returning_id", return_value=None),
+            patch.object(process_queue, "log_ai_generation_result") as audit,
+            patch.object(process_queue, "update_ingest_item", side_effect=lambda _c, i, f: updates.append((i, f))),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        self.assertEqual(outcome["retried_failed"], 1)
+        audit.assert_called_once()
+        kwargs = audit.call_args.kwargs
+        self.assertEqual(kwargs["status"], "failed")
+        self.assertEqual(kwargs["failure_reason"], "save_post_failed")
+        self.assertTrue(kwargs["validated"])
+        self.assertEqual(kwargs["input_tokens"], 1200)
+        self.assertEqual(kwargs["output_tokens"], 500)
+        self.assertEqual(kwargs["cost_usd"], 0.000168)
+        self.assertEqual(kwargs["stage"], "generate")
+        self.assertEqual(updates[-1][1]["status"], "FAILED")
+
+    def test_budget_exhausted_during_scoring_releases_all_locks_without_attempts(self):
+        items = [
+            self._base_item(id="item-1", scraped_content="Body 1"),
+            self._base_item(id="item-2", scraped_content="Body 2"),
+        ]
+        updates = []
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=items),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(
+                process_queue,
+                "score_candidate",
+                side_effect=lambda **kw: (llm_client.set_generation_failure_reason("budget_exhausted") or None),
+            ),
+            patch.object(process_queue, "log_ai_generation_result") as audit,
+            patch.object(process_queue, "update_ingest_item", side_effect=lambda _c, i, f: updates.append((i, f))),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        audit.assert_not_called()
+        self.assertTrue(outcome["budget_stopped_early"])
+        self.assertEqual([i for i, _ in updates], ["item-1", "item-2"])
+        for _item_id, fields in updates:
+            self.assertNotIn("attempts", fields)
+            self.assertIsNone(fields["locked_by"])
+            self.assertIsNone(fields["locked_at"])
+
+    def test_budget_exhausted_during_generation_releases_all_locks_without_attempts(self):
+        items = [
+            self._base_item(id="item-1", status="SCORED", scraped_content="Body 1", relevance_score=7.5),
+            self._base_item(id="item-2", status="SCORED", scraped_content="Body 2", relevance_score=8.0),
+        ]
+        updates = []
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=items),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(
+                process_queue,
+                "generate_blog_post",
+                side_effect=lambda **kw: (llm_client.set_generation_failure_reason("budget_exhausted") or None),
+            ),
+            patch.object(process_queue, "log_ai_generation_result") as audit,
+            patch.object(process_queue, "update_ingest_item", side_effect=lambda _c, i, f: updates.append((i, f))),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        audit.assert_not_called()
+        self.assertTrue(outcome["budget_stopped_early"])
+        self.assertEqual([i for i, _ in updates], ["item-1", "item-2"])
+        for _item_id, fields in updates:
+            self.assertNotIn("attempts", fields)
+            self.assertIsNone(fields["locked_by"])
+            self.assertIsNone(fields["locked_at"])
+
+    def test_snippet_url_accepted_for_grounding_when_scraped_content_empty(self):
+        item = self._base_item(
+            status="SCORED",
+            scraped_content="",
+            snippet="See official notes at https://notes.partner.org/release.",
+            relevance_score=7.5,
+        )
+        post = _valid_post_payload(content_extra=" Details at https://notes.partner.org/release.")
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=[item]),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(process_queue, "scrape_article", return_value=""),
+            patch.object(process_queue, "generate_blog_post", return_value=post),
+            patch.object(process_queue, "save_post_returning_id", return_value="post-snippet"),
+            patch.object(process_queue, "log_ai_generation_result"),
+            patch.object(process_queue, "update_ingest_item"),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        self.assertEqual(outcome["drafted"], 1)
+        self.assertEqual(outcome["retried_failed"], 0)
+
+    def test_failed_score_and_generate_log_billed_usage(self):
+        score_item = self._base_item(id="item-score", scraped_content="Body")
+        gen_item = self._base_item(id="item-gen", status="SCORED", scraped_content="Body", relevance_score=7.5)
+
+        def fail_score(**_kw):
+            llm_client.reset_generation_usage()
+            llm_client.record_generation_usage(120, 40, 0.000015)
+            llm_client.set_generation_failure_reason("invalid_ai_output")
+            return None
+
+        def fail_gen(**_kw):
+            llm_client.reset_generation_usage()
+            llm_client.record_generation_usage(800, 200, 0.00012)
+            llm_client.set_generation_failure_reason("invalid_ai_output")
+            return None
+
+        with (
+            patch.object(process_queue, "claim_ingest_items", return_value=[score_item, gen_item]),
+            patch.object(process_queue, "get_post_id_by_ingest_item", return_value=None),
+            patch.object(process_queue.cost_tracker, "should_continue", return_value=True),
+            patch.object(process_queue, "score_candidate", side_effect=fail_score),
+            patch.object(process_queue, "generate_blog_post", side_effect=fail_gen),
+            patch.object(process_queue, "log_ai_generation_result") as audit,
+            patch.object(process_queue, "update_ingest_item"),
+        ):
+            outcome = process_queue.run_process_queue(MagicMock(), [], set(), {})
+
+        self.assertEqual(outcome["retried_failed"], 2)
+        self.assertEqual(len(audit.call_args_list), 2)
+        score_log = audit.call_args_list[0].kwargs
+        gen_log = audit.call_args_list[1].kwargs
+        self.assertEqual(score_log["stage"], "score")
+        self.assertEqual(score_log["status"], "failed")
+        self.assertEqual(score_log["input_tokens"], 120)
+        self.assertEqual(score_log["output_tokens"], 40)
+        self.assertEqual(score_log["cost_usd"], 0.000015)
+        self.assertEqual(gen_log["stage"], "generate")
+        self.assertEqual(gen_log["status"], "failed")
+        self.assertEqual(gen_log["input_tokens"], 800)
+        self.assertEqual(gen_log["output_tokens"], 200)
+        self.assertEqual(gen_log["cost_usd"], 0.00012)
+
 
 class CliAndOrchestratorStageTests(unittest.TestCase):
     def test_parse_args_stage_choices(self):
@@ -494,8 +845,8 @@ class CliAndOrchestratorStageTests(unittest.TestCase):
             patch.object(orchestrator, "check_available_credits", return_value=2.0) as credit_check,
             patch.object(orchestrator, "get_supabase_client", return_value=MagicMock()),
             patch.object(orchestrator, "get_active_topic_guidance", return_value=[]),
-            patch.object(orchestrator, "get_active_rss_sources", return_value=[]),
-            patch.object(orchestrator, "get_all_existing_urls", return_value=set()),
+            patch.object(orchestrator, "get_active_rss_sources", return_value=[]) as rss_sources_fn,
+            patch.object(orchestrator, "get_all_existing_urls", return_value=set()) as existing_urls_fn,
             patch.object(orchestrator, "get_daily_spend_usd", return_value=0.42) as spend_fn,
             patch.object(orchestrator.cost_tracker, "set_baseline_spend") as set_base,
             patch.object(orchestrator.cost_tracker, "get_effective_daily_spend", return_value=0.55),
@@ -516,10 +867,13 @@ class CliAndOrchestratorStageTests(unittest.TestCase):
 
         env_check.assert_called_once_with(require_openrouter=True)
         credit_check.assert_called_once()
+        rss_sources_fn.assert_not_called()
+        existing_urls_fn.assert_not_called()
         discover_fn.assert_not_called()
         spend_fn.assert_called_once()
         set_base.assert_called_once_with(0.42)
         process_fn.assert_called_once()
+        self.assertEqual(process_fn.call_args.args[2], set())
         summary = log_sum.call_args.args[0]
         self.assertEqual(summary["stage"], "process")
         self.assertEqual(summary["daily_spend_usd"], 0.55)
