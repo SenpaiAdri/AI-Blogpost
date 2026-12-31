@@ -21,6 +21,7 @@ from config import (
 from generation.llm_client import (
     generate_blog_post,
     generation_failure_reason,
+    last_generation_usage,
     set_generation_failure_reason,
 )
 from infra.ai_audit import log_ai_generation_result
@@ -75,14 +76,37 @@ def _release_lock(client: Any, item_id: str) -> None:
     update_ingest_item(client, item_id, {"locked_by": None, "locked_at": None})
 
 
-def _release_remaining_locks(client: Any, items: List[Dict[str, Any]], start_index: int) -> None:
-    for pending in items[start_index:]:
-        pending_id = pending.get("id")
-        if pending_id:
+def _release_remaining_locks(
+    client: Any,
+    locked_ids: List[str],
+    locked_set: Set[str],
+) -> None:
+    for pending_id in locked_ids:
+        if pending_id in locked_set:
             try:
-                _release_lock(client, str(pending_id))
+                _release_lock(client, pending_id)
             except Exception as err:
                 logger.warning("Failed to release lock for item %s: %s", pending_id, err)
+            finally:
+                locked_set.discard(pending_id)
+
+
+def _attach_secondary_in_memory(
+    ready_by_id: Dict[str, Dict[str, Any]],
+    primary_id: Any,
+    new_secondary: Dict[str, str],
+) -> None:
+    primary_entry = ready_by_id.get(str(primary_id))
+    if primary_entry is None:
+        return
+    new_url_key = normalize_feed_url(new_secondary.get("url") or "")
+    existing_keys = {
+        normalize_feed_url(str(entry.get("url") or ""))
+        for entry in primary_entry["secondary_sources"]
+        if isinstance(entry, dict) and entry.get("url")
+    }
+    if not new_url_key or new_url_key not in existing_keys:
+        primary_entry["secondary_sources"].append(new_secondary)
 
 
 def _mark_retryable_failure(client: Any, item_id: str, current_attempts: int, error_reason: str) -> None:
@@ -142,7 +166,15 @@ def run_process_queue(
     if run_stats is not None:
         run_stats["claimed"] = run_stats.get("claimed", 0) + len(claimed_items)
 
-    for idx, item in enumerate(claimed_items):
+    locked_ids: List[str] = [str(item["id"]) for item in claimed_items if item.get("id")]
+    locked_set: Set[str] = set(locked_ids)
+    ready_items: List[Dict[str, Any]] = []
+    ready_by_id: Dict[str, Dict[str, Any]] = {}
+    halted = False
+
+    # Pass 1: Triage all claimed items (idempotency, URL check, scrape, score, cluster)
+    # before generating any post so same-batch duplicates enrich the primary in time.
+    for item in claimed_items:
         item_id = str(item["id"])
         url = str(item.get("url") or "").strip()
         canonical_url = str(item.get("canonical_url") or normalize_feed_url(url) or url)
@@ -152,9 +184,11 @@ def run_process_queue(
         display_source_name = resolve_display_source_name(feed_source, url)
         scraped_content = item.get("scraped_content")
         relevance_score = item.get("relevance_score")
+        cluster_key = str(item.get("cluster_key") or "").strip()
         secondary_sources = list(item.get("secondary_sources") or [])
         attempts = int(item.get("attempts") or 0)
         current_status = str(item.get("status") or "NEW")
+        published_at = item.get("published_at")
 
         try:
             # 1. Idempotency check: if a post already exists for this queue row, finalize cleanly.
@@ -173,6 +207,7 @@ def run_process_queue(
                         "locked_at": None,
                     },
                 )
+                locked_set.discard(item_id)
                 existing_urls.add(canonical_url)
                 logger.info("Item %s already linked to post %s (%s)", item_id, existing_post_id, final_status)
                 continue
@@ -189,12 +224,14 @@ def run_process_queue(
                         "locked_at": None,
                     },
                 )
+                locked_set.discard(item_id)
                 continue
 
             if not cost_tracker.should_continue():
                 logger.warning("Budget exhausted, releasing remaining claimed locks")
-                _release_remaining_locks(client, claimed_items, idx)
+                _release_remaining_locks(client, locked_ids, locked_set)
                 outcome["budget_stopped_early"] = True
+                halted = True
                 break
 
             # 2. Scrape and cache article content immediately when missing.
@@ -208,6 +245,7 @@ def run_process_queue(
                     )
 
             # 3. Cheap scoring & cross-source clustering when not already scored.
+            was_prescored = relevance_score is not None
             if relevance_score is None:
                 set_generation_failure_reason("ai_generation_failed")
                 score_result = score_candidate(
@@ -220,10 +258,17 @@ def run_process_queue(
                 if not score_result:
                     failure_reason = generation_failure_reason()
                     if failure_reason == "insufficient_credits":
-                        _release_remaining_locks(client, claimed_items, idx)
+                        _release_remaining_locks(client, locked_ids, locked_set)
                         outcome["budget_stopped_early"] = True
                         outcome["note"] = "insufficient_credits"
+                        halted = True
                         break
+                    if failure_reason == "budget_exhausted":
+                        _release_remaining_locks(client, locked_ids, locked_set)
+                        outcome["budget_stopped_early"] = True
+                        halted = True
+                        break
+                    failed_usage = last_generation_usage()
                     log_ai_generation_result(
                         client=client,
                         topic=title,
@@ -232,9 +277,13 @@ def run_process_queue(
                         status="failed",
                         failure_reason=failure_reason,
                         validated=False,
+                        input_tokens=failed_usage.get("input_tokens"),
+                        output_tokens=failed_usage.get("output_tokens"),
+                        cost_usd=failed_usage.get("cost_usd"),
                         stage="score",
                     )
                     _mark_retryable_failure(client, item_id, attempts, failure_reason)
+                    locked_set.discard(item_id)
                     bump_run_stat(run_stats, "failed_ai")
                     bump_run_stat(run_stats, "retried_failed")
                     outcome["retried_failed"] += 1
@@ -273,6 +322,7 @@ def run_process_queue(
                         item_id,
                         {**score_fields, "status": "SKIPPED", "locked_by": None, "locked_at": None},
                     )
+                    locked_set.discard(item_id)
                     bump_run_stat(run_stats, "scored_skipped")
                     outcome["scored_skipped"] += 1
                     continue
@@ -285,11 +335,9 @@ def run_process_queue(
                         lookback_hours=INGEST_CLUSTER_LOOKBACK_HOURS,
                     )
                     if primary:
-                        append_secondary_source(
-                            client,
-                            primary,
-                            {"name": display_source_name, "url": url, "title": title},
-                        )
+                        new_secondary = {"name": display_source_name, "url": url, "title": title}
+                        append_secondary_source(client, primary, new_secondary)
+                        _attach_secondary_in_memory(ready_by_id, primary.get("id"), new_secondary)
                         update_ingest_item(
                             client,
                             item_id,
@@ -301,6 +349,7 @@ def run_process_queue(
                                 "locked_at": None,
                             },
                         )
+                        locked_set.discard(item_id)
                         bump_run_stat(run_stats, "clustered_skipped")
                         outcome["clustered_skipped"] += 1
                         continue
@@ -308,23 +357,98 @@ def run_process_queue(
                 update_ingest_item(client, item_id, {**score_fields, "status": "SCORED"})
                 relevance_score = score
 
+            prepared = {
+                "id": item_id,
+                "url": url,
+                "canonical_url": canonical_url,
+                "title": title,
+                "snippet": snippet,
+                "feed_source": feed_source,
+                "display_source_name": display_source_name,
+                "scraped_content": scraped_content or "",
+                "relevance_score": relevance_score,
+                "cluster_key": cluster_key,
+                "secondary_sources": secondary_sources,
+                "attempts": attempts,
+                "published_at": published_at,
+                "was_prescored": was_prescored,
+            }
+            ready_items.append(prepared)
+            ready_by_id[item_id] = prepared
+
+        except Exception as error:
+            logger.error("Error triaging queued item %s: %s", item_id, _sanitize_error(error))
+            _mark_retryable_failure(client, item_id, attempts, _sanitize_error(error))
+            locked_set.discard(item_id)
+            bump_run_stat(run_stats, "processing_errors")
+            bump_run_stat(run_stats, "retried_failed")
+            outcome["retried_failed"] += 1
+
+    if halted:
+        return outcome
+
+    # Pass 2: Generate, ground-check, validate, and persist surviving items.
+    for prepared in ready_items:
+        item_id = prepared["id"]
+        url = prepared["url"]
+        canonical_url = prepared["canonical_url"]
+        title = prepared["title"]
+        snippet = prepared["snippet"]
+        feed_source = prepared["feed_source"]
+        display_source_name = prepared["display_source_name"]
+        scraped_content = prepared["scraped_content"]
+        relevance_score = prepared["relevance_score"]
+        cluster_key = prepared["cluster_key"]
+        secondary_sources = prepared["secondary_sources"]
+        attempts = prepared["attempts"]
+        published_at = prepared["published_at"]
+        was_prescored = prepared["was_prescored"]
+
+        try:
             # 4. Budget gate before full article generation.
             if not cost_tracker.should_continue():
                 logger.warning("Budget exhausted before generation, releasing remaining locks")
-                _release_remaining_locks(client, claimed_items, idx)
+                _release_remaining_locks(client, locked_ids, locked_set)
                 outcome["budget_stopped_early"] = True
                 break
+
+            # Re-check clustering for pre-scored retries in case another item won while in backoff.
+            if was_prescored and cluster_key:
+                primary = find_cluster_primary(
+                    client,
+                    cluster_key=cluster_key,
+                    exclude_id=item_id,
+                    lookback_hours=INGEST_CLUSTER_LOOKBACK_HOURS,
+                )
+                if primary:
+                    new_secondary = {"name": display_source_name, "url": url, "title": title}
+                    append_secondary_source(client, primary, new_secondary)
+                    _attach_secondary_in_memory(ready_by_id, primary.get("id"), new_secondary)
+                    update_ingest_item(
+                        client,
+                        item_id,
+                        {
+                            "status": "SKIPPED",
+                            "score_reason": f"clustered_duplicate:{primary.get('id')}",
+                            "locked_by": None,
+                            "locked_at": None,
+                        },
+                    )
+                    locked_set.discard(item_id)
+                    bump_run_stat(run_stats, "clustered_skipped")
+                    outcome["clustered_skipped"] += 1
+                    continue
 
             news_item = NewsItem(
                 title=title,
                 link=url,
                 snippet=snippet,
                 source=feed_source,
-                pub_date=_parse_published_at(item.get("published_at")),
+                pub_date=_parse_published_at(published_at),
             )
             context = format_context_for_ai(
                 news_item,
-                scraped_content or "",
+                scraped_content,
                 source_name=display_source_name,
                 secondary_sources=secondary_sources,
             )
@@ -340,10 +464,15 @@ def run_process_queue(
             if not post_data:
                 failure_reason = generation_failure_reason()
                 if failure_reason == "insufficient_credits":
-                    _release_remaining_locks(client, claimed_items, idx)
+                    _release_remaining_locks(client, locked_ids, locked_set)
                     outcome["budget_stopped_early"] = True
                     outcome["note"] = "insufficient_credits"
                     break
+                if failure_reason == "budget_exhausted":
+                    _release_remaining_locks(client, locked_ids, locked_set)
+                    outcome["budget_stopped_early"] = True
+                    break
+                failed_usage = last_generation_usage()
                 log_ai_generation_result(
                     client=client,
                     topic=title,
@@ -352,9 +481,13 @@ def run_process_queue(
                     status="failed",
                     failure_reason=failure_reason,
                     validated=False,
+                    input_tokens=failed_usage.get("input_tokens"),
+                    output_tokens=failed_usage.get("output_tokens"),
+                    cost_usd=failed_usage.get("cost_usd"),
                     stage="generate",
                 )
                 _mark_retryable_failure(client, item_id, attempts, failure_reason)
+                locked_set.discard(item_id)
                 bump_run_stat(run_stats, "failed_ai")
                 bump_run_stat(run_stats, "retried_failed")
                 outcome["retried_failed"] += 1
@@ -370,16 +503,21 @@ def run_process_queue(
             for src in secondary_sources:
                 if isinstance(src, dict) and src.get("url"):
                     allowed_urls.add(str(src["url"]))
+            grounding_source_text = "\n".join(p for p in (scraped_content, snippet) if p)
 
             ungrounded = find_ungrounded_urls(
                 post_data.get("content") or "",
                 allowed_urls,
-                source_text=scraped_content or "",
+                source_text=grounding_source_text,
             )
             for src in post_data.get("source_url") or []:
                 if isinstance(src, dict) and src.get("url"):
                     ungrounded.extend(
-                        find_ungrounded_urls(str(src["url"]), allowed_urls, source_text=scraped_content or "")
+                        find_ungrounded_urls(
+                            str(src["url"]),
+                            allowed_urls,
+                            source_text=grounding_source_text,
+                        )
                     )
             if ungrounded:
                 log_ai_generation_result(
@@ -396,6 +534,7 @@ def run_process_queue(
                     stage="generate",
                 )
                 _mark_retryable_failure(client, item_id, attempts, f"ungrounded_urls:{len(set(ungrounded))}")
+                locked_set.discard(item_id)
                 bump_run_stat(run_stats, "failed_validation")
                 bump_run_stat(run_stats, "retried_failed")
                 outcome["retried_failed"] += 1
@@ -433,6 +572,7 @@ def run_process_queue(
                     stage="generate",
                 )
                 _mark_retryable_failure(client, item_id, attempts, "invalid_ai_output")
+                locked_set.discard(item_id)
                 bump_run_stat(run_stats, "failed_validation")
                 bump_run_stat(run_stats, "retried_failed")
                 outcome["retried_failed"] += 1
@@ -440,7 +580,21 @@ def run_process_queue(
 
             post_id = save_post_returning_id(client, validated_data)
             if not post_id:
+                log_ai_generation_result(
+                    client=client,
+                    topic=title,
+                    source_name=display_source_name,
+                    source_url=url,
+                    status="failed",
+                    failure_reason="save_post_failed",
+                    validated=True,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cost_usd=cost_usd,
+                    stage="generate",
+                )
                 _mark_retryable_failure(client, item_id, attempts, "save_post_failed")
+                locked_set.discard(item_id)
                 bump_run_stat(run_stats, "processing_errors")
                 bump_run_stat(run_stats, "retried_failed")
                 outcome["retried_failed"] += 1
@@ -473,6 +627,7 @@ def run_process_queue(
                     "locked_at": None,
                 },
             )
+            locked_set.discard(item_id)
             existing_urls.add(canonical_url)
             bump_run_stat(run_stats, "generated_ok")
             if auto_publish:
@@ -485,6 +640,7 @@ def run_process_queue(
         except Exception as error:
             logger.error("Error processing queued item %s: %s", item_id, _sanitize_error(error))
             _mark_retryable_failure(client, item_id, attempts, _sanitize_error(error))
+            locked_set.discard(item_id)
             bump_run_stat(run_stats, "processing_errors")
             bump_run_stat(run_stats, "retried_failed")
             outcome["retried_failed"] += 1
