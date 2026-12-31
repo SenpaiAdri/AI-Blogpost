@@ -13,6 +13,7 @@ type PostFeedProps = {
   pageSize?: number;
   initialHasMore?: boolean;
   isInitialLoading?: boolean;
+  loadError?: boolean;
 };
 
 type PostPageResponse = {
@@ -53,6 +54,7 @@ export default function PostFeed({
   pageSize = 10,
   initialHasMore,
   isInitialLoading: externalInitialLoading,
+  loadError = false,
 }: PostFeedProps) {
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [hasMore, setHasMore] = useState<boolean>(
@@ -67,16 +69,22 @@ export default function PostFeed({
   const postsLoadedRef = useRef(false);
 
   const emptyPrimary = useMemo(() => {
+    if (loadError) {
+      return "Temporarily unable to load posts.";
+    }
     return activeTagSlug && !tagQueryInvalid
       ? "No published posts with this tag yet."
       : "No posts found.";
-  }, [activeTagSlug, tagQueryInvalid]);
+  }, [activeTagSlug, loadError, tagQueryInvalid]);
 
   const emptySecondary = useMemo(() => {
+    if (loadError) {
+      return "Please refresh in a moment.";
+    }
     return activeTagSlug && !tagQueryInvalid
       ? "Try another topic or view all posts."
       : "Check back after the next ingest run.";
-  }, [activeTagSlug, tagQueryInvalid]);
+  }, [activeTagSlug, loadError, tagQueryInvalid]);
 
   const endMessage = useMemo(() => {
     return activeTagSlug && !tagQueryInvalid
@@ -159,7 +167,7 @@ export default function PostFeed({
       <div className="text-center text-ink-muted mt-16 space-y-2">
         <p>{emptyPrimary}</p>
         <p className="text-sm text-ink-faint">{emptySecondary}</p>
-        {activeTagSlug && !tagQueryInvalid && (
+        {!loadError && activeTagSlug && !tagQueryInvalid && (
           <p className="pt-4">
             <TransitionLink
               href="/"

@@ -29,7 +29,13 @@ export async function generateMetadata({
         "Autonomous tech blog — AI, security, cloud, and developer news distilled into readable posts.",
     };
   }
-  const row = await getTagBySlug(tag);
+  let row = null;
+  try {
+    row = await getTagBySlug(tag);
+  } catch (error) {
+    console.error("Error fetching tag metadata:", error);
+    return { title: "AI Blogpost" };
+  }
   if (!row) {
     return { title: "AI Blogpost" };
   }
@@ -86,39 +92,65 @@ function TopicFilterBarSkeleton() {
 }
 
 async function TopicFilterBarSection({ rawTag }: { rawTag: string }) {
-  const [tagRows, activeTag] = await Promise.all([
-    getTagsWithPostCounts(),
-    rawTag ? getTagBySlug(rawTag) : Promise.resolve(null),
-  ]);
-  const tagQueryInvalid = Boolean(rawTag && !activeTag);
+  try {
+    const [tagRows, activeTag] = await Promise.all([
+      getTagsWithPostCounts(),
+      rawTag ? getTagBySlug(rawTag) : Promise.resolve(null),
+    ]);
+    const tagQueryInvalid = Boolean(rawTag && !activeTag);
 
-  return (
-    <TopicFilterBar
-      tags={tagRows}
-      activeSlug={activeTag?.slug ?? null}
-      tagQueryInvalid={tagQueryInvalid}
-    />
-  );
+    return (
+      <TopicFilterBar
+        tags={tagRows}
+        activeSlug={activeTag?.slug ?? null}
+        tagQueryInvalid={tagQueryInvalid}
+      />
+    );
+  } catch (error) {
+    console.error("Error loading topic filter bar:", error);
+    return (
+      <TopicFilterBar
+        tags={[]}
+        activeSlug={null}
+        tagQueryInvalid={false}
+      />
+    );
+  }
 }
 
 async function PostFeedSection({ rawTag }: { rawTag: string }) {
-  const activeTag = rawTag ? await getTagBySlug(rawTag) : null;
-  const tagQueryInvalid = Boolean(rawTag && !activeTag);
-  const effectiveTagSlug = activeTag?.slug ?? null;
-  const initialPage = await getPaginatedPosts(
-    0,
-    PAGE_SIZE,
-    tagQueryInvalid ? undefined : effectiveTagSlug ?? undefined
-  );
+  try {
+    const activeTag = rawTag ? await getTagBySlug(rawTag) : null;
+    const tagQueryInvalid = Boolean(rawTag && !activeTag);
+    const effectiveTagSlug = activeTag?.slug ?? null;
+    const initialPage = await getPaginatedPosts(
+      0,
+      PAGE_SIZE,
+      tagQueryInvalid ? undefined : effectiveTagSlug ?? undefined
+    );
 
-  return (
-    <PostFeed
-      initialPosts={initialPage.posts}
-      initialHasMore={initialPage.hasMore}
-      activeTagSlug={effectiveTagSlug}
-      activeTagName={activeTag?.name ?? null}
-      tagQueryInvalid={tagQueryInvalid}
-      pageSize={PAGE_SIZE}
-    />
-  );
+    return (
+      <PostFeed
+        initialPosts={initialPage.posts}
+        initialHasMore={initialPage.hasMore}
+        activeTagSlug={effectiveTagSlug}
+        activeTagName={activeTag?.name ?? null}
+        tagQueryInvalid={tagQueryInvalid}
+        pageSize={PAGE_SIZE}
+      />
+    );
+  } catch (error) {
+    console.error("Error loading post feed:", error);
+    return (
+      <PostFeed
+        initialPosts={[]}
+        initialHasMore={false}
+        activeTagSlug={null}
+        activeTagName={null}
+        tagQueryInvalid={false}
+        loadError={true}
+        pageSize={PAGE_SIZE}
+      />
+    );
+  }
 }
