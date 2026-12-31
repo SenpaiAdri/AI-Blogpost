@@ -15,10 +15,13 @@ The web app expects Supabase public environment variables. Copy the root `.env.e
 ```bash
 cd services/ingest
 python -m pip install -r requirements.txt
-python src/main.py
+python src/main.py                    # full pipeline (--stage all)
+python src/main.py --stage discover   # enqueue unseen RSS items (no LLM spend)
+python src/main.py --stage process    # preflight, scrape, score/cluster, generate
+python src/comments/runner.py         # score recent posts and generate AI comments
 ```
 
-Copy `services/ingest/.env.example` to `services/ingest/.env` and fill in the required Supabase and AI provider values.
+Copy `services/ingest/.env.example` to `services/ingest/.env` and fill in the required Supabase and OpenRouter values.
 
 ## Tests
 
@@ -29,11 +32,12 @@ cd services/ingest
 python -m unittest discover tests
 ```
 
-Run web linting from the web app directory:
+Run web linting and type checking from the web app directory:
 
 ```bash
 cd apps/web
 npm run lint
+npm run typecheck
 ```
 
 ## Admin migration checks

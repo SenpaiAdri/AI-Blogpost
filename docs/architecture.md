@@ -9,8 +9,8 @@ It is not a classic monolith because the read path and write path run as separat
 ```mermaid
 flowchart LR
   rssFeeds[RSS Feeds] --> ingestWorker[Python Ingest Worker]
-  ingestWorker --> aiProvider[AI Provider]
-  aiProvider --> ingestWorker
+  ingestWorker --> openRouter[OpenRouter API]
+  openRouter --> ingestWorker
   ingestWorker --> supabase[(Supabase)]
   nextWeb[Next.js Web App] --> supabase
   users[Readers] --> nextWeb
@@ -20,18 +20,19 @@ flowchart LR
 ## Components
 
 - `apps/web`: Next.js app that renders the public site, blog detail pages, tag filtering, and markdown content.
-- `services/ingest`: Python worker that fetches RSS feeds, deduplicates candidates, scrapes article context, generates AI posts, validates output, and writes to Supabase.
+- `services/ingest`: Python worker running the Level 2 durable stage-based pipeline—fetching RSS feeds, queuing unseen candidates in `ingest_items`, scraping article context, scoring relevance and clustering duplicates via OpenRouter, generating and validating posts, routing items to draft or auto-publish, and writing to Supabase. It also hosts the separate selective AI comments batch pipeline (`src/comments/runner.py`).
 - `infra/supabase`: Database contract documentation and migration location.
-- `.github/workflows`: Scheduled automation for ingestion and RSS health checks.
+- `.github/workflows`: Scheduled automation for ingestion (`ingest.yml`), AI comments (`ai-comments.yml`), and RSS health checks (`rss-health.yml`).
 
 ## Data Flow
 
-1. GitHub Actions starts the ingest worker on a schedule or manual dispatch.
-2. The worker fetches RSS feeds and filters for AI + software-engineering items (tiered keyword gate: AI/SWE core terms pass; security/infra/hardware/big-tech/quantum/robotics only pass with an AI or SWE co-signal).
-3. Candidate stories are deduplicated and enriched with scraped article content when available.
-4. The AI generator returns structured post data.
-5. The worker validates and stores the post, tags, sources, and audit metadata in Supabase.
-6. The Next.js app reads published posts from Supabase and renders them for readers.
+1. GitHub Actions starts the ingest worker on a schedule or manual dispatch (`--stage discover` followed by `--stage process`).
+2. The `discover` stage fetches RSS feeds, applies the tiered keyword gate (AI/SWE core terms pass; security/infra/hardware/big-tech/quantum/robotics require an AI or SWE co-signal), deduplicates against existing posts, and enqueues unseen items into `public.ingest_items` with zero LLM spend.
+3. The `process` stage runs the OpenRouter credit preflight, loads UTC daily spend from `ai_generation_logs`, claims queued items atomically, and scrapes and caches article content when available.
+4. OpenRouter models score relevance, extract story signatures for cross-source clustering, and generate structured post data (using the configured primary/fallback model chain).
+5. The worker validates and stores the post, tags, sources, and token/cost telemetry in Supabase, routing high-scoring items to auto-publish and lower-scoring items above the minimum threshold to drafts for admin review.
+6. The Next.js app reads published posts, tags, related posts, and approved comments from Supabase and renders them for readers.
+7. Separately, `ai-comments.yml` runs `src/comments/runner.py` to score recent posts and generate selective AI comments through OpenRouter.
 
 ## Architectural Decision
 
