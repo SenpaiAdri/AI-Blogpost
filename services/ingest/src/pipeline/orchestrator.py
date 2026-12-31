@@ -108,17 +108,18 @@ def main(stage: Optional[str] = None):
     else:
         logger.info("    Active topic guidance: none")
 
-    active_rss_sources = get_active_rss_sources(client)
-    if active_rss_sources:
-        logger.info(f"    Active RSS sources: {len(active_rss_sources)} feed(s) from DB")
-    else:
-        logger.info("    Active RSS sources: using hardcoded defaults")
-
-    existing_urls = get_all_existing_urls(client)
-    logger.info(f"    Found {len(existing_urls)} existing URLs in database")
-
     discovered = 0
+    existing_urls = set()
     if selected_stage in ("all", "discover"):
+        active_rss_sources = get_active_rss_sources(client)
+        if active_rss_sources:
+            logger.info(f"    Active RSS sources: {len(active_rss_sources)} feed(s) from DB")
+        else:
+            logger.info("    Active RSS sources: using hardcoded defaults")
+
+        existing_urls = get_all_existing_urls(client)
+        logger.info(f"    Found {len(existing_urls)} existing URLs in database")
+
         logger.info("[3/4] Discovering RSS candidates and enqueueing into ingest_items...")
         discovered = run_discover(client, active_topics, active_rss_sources, existing_urls, run_stats)
         logger.info("    Discovered and enqueued %d new item(s)", discovered)

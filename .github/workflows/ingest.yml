@@ -29,7 +29,6 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          OPEN_ROUTER_API_KEY: ${{ secrets.OPEN_ROUTER_API_KEY }}
         run: python services/ingest/src/main.py --stage discover
 
       - name: Process durable ingest queue
@@ -42,9 +41,14 @@ jobs:
           OPENROUTER_PRIMARY_MODEL: ${{ secrets.OPENROUTER_PRIMARY_MODEL }}
           OPENROUTER_FALLBACK_MODEL: ${{ secrets.OPENROUTER_FALLBACK_MODEL }}
           OPENROUTER_SCORING_MODEL: ${{ vars.OPENROUTER_SCORING_MODEL }}
+          DAILY_BUDGET_LIMIT: ${{ vars.DAILY_BUDGET_LIMIT }}
           INGEST_MIN_SCORE: ${{ vars.INGEST_MIN_SCORE }}
           INGEST_AUTO_PUBLISH_MIN_SCORE: ${{ vars.INGEST_AUTO_PUBLISH_MIN_SCORE }}
           INGEST_MAX_ATTEMPTS: ${{ vars.INGEST_MAX_ATTEMPTS }}
+          INGEST_LOCK_LEASE_SECONDS: ${{ vars.INGEST_LOCK_LEASE_SECONDS }}
+          INGEST_RETRY_BASE_SECONDS: ${{ vars.INGEST_RETRY_BASE_SECONDS }}
+          INGEST_CLUSTER_LOOKBACK_HOURS: ${{ vars.INGEST_CLUSTER_LOOKBACK_HOURS }}
+          INGEST_SCORING_MAX_TOKENS: ${{ vars.INGEST_SCORING_MAX_TOKENS }}
           STRIP_MARKDOWN_IMAGES: ${{ secrets.STRIP_MARKDOWN_IMAGES }}
           ALLOW_INLINE_IMAGE_DOMAINS: ${{ secrets.ALLOW_INLINE_IMAGE_DOMAINS }}
           VERIFY_INLINE_IMAGES: ${{ secrets.VERIFY_INLINE_IMAGES }}
