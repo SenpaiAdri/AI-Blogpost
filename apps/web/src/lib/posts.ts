@@ -3,6 +3,7 @@ import { unstable_cache } from "next/cache";
 import { supabase } from "@/lib/supabase";
 import { Comment, Post, PostRow, Tag } from "@/lib/types";
 import { rankRelatedPosts, type RelatedPost } from "@/lib/related-posts";
+import { paginatePostSlugs } from "@/lib/post-slugs";
 
 const POSTS_WITH_TAGS_SELECT = `
       *,
@@ -196,14 +197,21 @@ export const getTagsWithPostCounts = unstable_cache(
     { revalidate: 600, tags: ["tags"] }
 );
 
-export async function getPostBySlug(slug: string): Promise<Post | null> {
+// Per-request dedupe: generateMetadata and BlogPost in app/blog/[slug]/page.tsx
+// both look up the same slug within one render — this collapses them to 1 DB hit.
+export const getPostBySlug = cache(async (slug: string): Promise<Post | null> => {
     const { data: postData, error } = await supabase
         .from("posts")
         .select(POSTS_WITH_TAGS_SELECT)
         .eq("slug", slug)
-        .single();
+        .eq("is_published", true)
+        .maybeSingle();
 
-    if (error || !postData) {
+    if (error) {
+        console.error("Error fetching post by slug:", error);
+        throw new Error(`Failed to fetch post by slug: ${error.message}`);
+    }
+    if (!postData) {
         return null;
     }
 
@@ -215,11 +223,24 @@ export async function getPostBySlug(slug: string): Promise<Post | null> {
         ...rawPost,
         tags
     };
-}
+});
 
 export async function getAllPostSlugs(): Promise<{ slug: string }[]> {
-    const { data: posts } = await supabase.from("posts").select("slug");
-    return posts?.map(({ slug }) => ({ slug })) || [];
+    return paginatePostSlugs(async ({ afterId, pageSize }) => {
+        let query = supabase
+            .from("posts")
+            .select("id, slug")
+            .eq("is_published", true)
+            .order("id", { ascending: true })
+            .limit(pageSize);
+
+        if (afterId !== null) {
+            query = query.gt("id", afterId);
+        }
+
+        const { data, error } = await query;
+        return { data, error };
+    });
 }
 
 async function fetchRelatedPosts(postId: string, tagIds: Tag['id'][]): Promise<RelatedPost[]> {

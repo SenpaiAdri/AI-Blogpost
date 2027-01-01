@@ -33,7 +33,7 @@ python scripts/check_rss_feeds.py   # RSS health check (also run by CI)
 
 - **Next.js 16: page `params` are Promises.** Type them as `params: Promise<{ slug: string }>` and `await` them (see `apps/web/src/app/blog/[slug]/page.tsx`).
 - **Supabase is the only integration boundary.** Web app reads with the anon key (RLS applies); worker writes with the service role key. Never add direct HTTP calls between the two services.
-- **Two Supabase clients** in `apps/web/src/lib/supabase.ts`: `supabase` (anon) vs `supabaseAdmin` (service key, bypasses RLS — server/API routes only).
+- **Single anon Supabase client** in `apps/web/src/lib/supabase.ts`: exports only the anon `supabase` client (web stays read-only/anon-only).
 - **Rate limiting** for `/api` and `/blog` paths lives in `apps/web/middleware.ts`, configured via `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_MS`.
 - **Custom dark theme** — CSS variables in `globals.css` (#131316 background, plus #393A41 / #6A6B70 / #9A9BA2), not Tailwind defaults. Borders: `border-[#393A41] border-dashed`.
 - **OpenRouter-only generation** — the worker uses the configured primary/fallback OpenRouter models; do not reintroduce a direct Gemini provider path.
