@@ -165,11 +165,6 @@ create index if not exists comments_status_created_idx
 -- First RLS in repo: anon key is public, so enforce approved-only reads at DB level.
 alter table public.comments enable row level security;
 
-drop policy if exists comments_read_approved on public.comments;
-
-create policy comments_read_approved on public.comments
-  for select to anon using (status = 'approved');
-
 -- Raw-SQL migrations get no auto-grants: anon reads need this explicitly,
 -- otherwise the web section silently renders empty (42501).
 grant select on public.comments to anon;
@@ -299,6 +294,9 @@ create index if not exists ingest_items_cluster_key_idx
 
 create index if not exists ingest_items_status_locked_at_idx
   on public.ingest_items (status, locked_at);
+
+create index if not exists ingest_items_post_id_idx
+  on public.ingest_items (post_id);
 
 alter table public.posts
   add column if not exists ingest_item_id uuid unique references public.ingest_items(id) on delete set null;

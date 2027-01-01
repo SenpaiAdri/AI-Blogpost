@@ -196,7 +196,9 @@ export const getTagsWithPostCounts = unstable_cache(
     { revalidate: 600, tags: ["tags"] }
 );
 
-export async function getPostBySlug(slug: string): Promise<Post | null> {
+// Per-request dedupe: generateMetadata and BlogPost in app/blog/[slug]/page.tsx
+// both look up the same slug within one render — this collapses them to 1 DB hit.
+export const getPostBySlug = cache(async (slug: string): Promise<Post | null> => {
     const { data: postData, error } = await supabase
         .from("posts")
         .select(POSTS_WITH_TAGS_SELECT)
@@ -215,11 +217,39 @@ export async function getPostBySlug(slug: string): Promise<Post | null> {
         ...rawPost,
         tags
     };
-}
+});
 
 export async function getAllPostSlugs(): Promise<{ slug: string }[]> {
-    const { data: posts } = await supabase.from("posts").select("slug");
-    return posts?.map(({ slug }) => ({ slug })) || [];
+    const pageSize = 1000;
+    const slugs: { slug: string }[] = [];
+    let offset = 0;
+
+    while (true) {
+        const { data: posts, error } = await supabase
+            .from("posts")
+            .select("slug")
+            .eq("is_published", true)
+            .order("id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
+
+        if (error) {
+            console.error("Error fetching post slugs:", error);
+            break;
+        }
+
+        const rows = posts || [];
+        for (const { slug } of rows) {
+            slugs.push({ slug });
+        }
+
+        if (rows.length < pageSize) {
+            break;
+        }
+
+        offset += pageSize;
+    }
+
+    return slugs;
 }
 
 async function fetchRelatedPosts(postId: string, tagIds: Tag['id'][]): Promise<RelatedPost[]> {
