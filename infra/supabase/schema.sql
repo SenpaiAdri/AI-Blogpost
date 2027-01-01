@@ -162,12 +162,7 @@ create index if not exists comments_parent_id_idx
 create index if not exists comments_status_created_idx
   on public.comments (status, created_at desc);
 
--- First RLS in repo: anon key is public, so enforce approved-only reads at DB level.
-alter table public.comments enable row level security;
-
--- Raw-SQL migrations get no auto-grants: anon reads need this explicitly,
--- otherwise the web section silently renders empty (42501).
-grant select on public.comments to anon;
+-- public.comments grants and RLS policies are defined in the permission contract block immediately below.
 
 -- Admin permission contract (migration 0005). No column/DTO shape changes.
 -- Admin migration permission contract. Review effective live grants/memberships first.
@@ -295,6 +290,7 @@ create index if not exists ingest_items_cluster_key_idx
 create index if not exists ingest_items_status_locked_at_idx
   on public.ingest_items (status, locked_at);
 
+-- Added in migration 0007
 create index if not exists ingest_items_post_id_idx
   on public.ingest_items (post_id);
 
