@@ -36,6 +36,7 @@ def _generate_validated_post(
     active_topics: Optional[List[Dict]],
     max_retries: int,
     run_stats: Optional[Dict[str, int]],
+    run_id: Optional[str] = None,
 ) -> Optional[Dict]:
     """Scrape -> generate -> Pydantic-validate with retries. Returns post dict or None."""
     for attempt in range(max_retries):
@@ -72,6 +73,7 @@ def _generate_validated_post(
                     status="failed",
                     failure_reason=generation_failure_reason(),
                     validated=False,
+                    run_id=run_id,
                 )
                 return None
 
@@ -93,6 +95,7 @@ def _generate_validated_post(
                     status="failed",
                     failure_reason="invalid_ai_output",
                     validated=False,
+                    run_id=run_id,
                 )
                 return None
 
@@ -104,6 +107,7 @@ def _generate_validated_post(
                 status="generated",
                 output_json=post_data,
                 validated=True,
+                run_id=run_id,
             )
             bump_run_stat(run_stats, "generated_ok")
             return post_data
@@ -151,6 +155,7 @@ def process_news_item(
     max_retries: int = 2,
     run_stats: Optional[Dict[str, int]] = None,
     active_topics: Optional[List[Dict]] = None,
+    run_id: Optional[str] = None,
 ) -> bool:
     """Process a single news item: check duplicate, scrape, generate, save."""
     display_source_name = _check_processable(item, existing_urls, run_stats)
@@ -159,7 +164,7 @@ def process_news_item(
 
     post_data = _generate_validated_post(
         client, item, display_source_name, active_topics,
-        max_retries=max_retries, run_stats=run_stats,
+        max_retries=max_retries, run_stats=run_stats, run_id=run_id,
     )
     if post_data is None:
         return False
@@ -188,6 +193,7 @@ def process_news_item_for_batch(
     max_retries: int = 2,
     run_stats: Optional[Dict[str, int]] = None,
     active_topics: Optional[List[Dict]] = None,
+    run_id: Optional[str] = None,
 ) -> Optional[Dict]:
     """Process a single news item and return post data for batch saving."""
     display_source_name = _check_processable(item, existing_urls, run_stats)
@@ -196,7 +202,7 @@ def process_news_item_for_batch(
 
     post_data = _generate_validated_post(
         client, item, display_source_name, active_topics,
-        max_retries=max_retries, run_stats=run_stats,
+        max_retries=max_retries, run_stats=run_stats, run_id=run_id,
     )
     if post_data:
         logger.info(f"    ✓ Generated: {post_data['title'][:40]}")

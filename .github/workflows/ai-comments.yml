@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '30 1 * * 2,4,6'  # Tue/Thu/Sat 01:30 UTC → 09:30 PHT (offset after ingest)
   workflow_dispatch:  # Manual trigger (use for dry-run review first)
+    inputs:
+      trigger_source:
+        description: 'Run trigger source recorded in ingest_runs'
+        required: false
+        default: 'manual_ci'
+        type: choice
+        options:
+          - manual_ci
+          - manual_admin
 
 jobs:
   comment:
@@ -27,6 +36,9 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           OPEN_ROUTER_API_KEY: ${{ secrets.OPEN_ROUTER_API_KEY }}
+          OPENROUTER_MANAGEMENT_API_KEY: ${{ secrets.OPENROUTER_MANAGEMENT_API_KEY }}
+          OPENROUTER_MIN_CREDITS_USD: ${{ vars.OPENROUTER_MIN_CREDITS_USD }}
+          DAILY_BUDGET_LIMIT: ${{ vars.DAILY_BUDGET_LIMIT }}
           OPENROUTER_PRIMARY_MODEL: ${{ secrets.OPENROUTER_PRIMARY_MODEL }}
           OPENROUTER_FALLBACK_MODEL: ${{ secrets.OPENROUTER_FALLBACK_MODEL }}
           COMMENTS_MODEL: ${{ secrets.COMMENTS_MODEL }}
@@ -42,6 +54,10 @@ jobs:
           COMMENTS_MAX_CONSECUTIVE_ERRORS: ${{ secrets.COMMENTS_MAX_CONSECUTIVE_ERRORS }}
           COMMENTS_AUTHOR_NAME: ${{ secrets.COMMENTS_AUTHOR_NAME }}
           COMMENTS_DRY_RUN: ${{ secrets.COMMENTS_DRY_RUN }}
+          INGEST_TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.trigger_source || 'manual_ci' }}
+          INGEST_SCHEDULE_UTC: ${{ vars.INGEST_SCHEDULE_UTC }}
+          COMMENTS_SCHEDULE_UTC: ${{ vars.COMMENTS_SCHEDULE_UTC }}
+          OPENROUTER_FALLBACK_MODELS: ${{ vars.OPENROUTER_FALLBACK_MODELS }}
         run: python services/ingest/src/comments/runner.py
 
       - name: Report status

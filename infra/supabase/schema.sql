@@ -350,3 +350,265 @@ $$;
 
 revoke all on function public.claim_ingest_items(text, integer, integer, integer) from PUBLIC, anon, authenticated;
 grant execute on function public.claim_ingest_items(text, integer, integer, integer) to service_role;
+
+-- Durable run-level telemetry for ingest and AI comments pipelines (migration 0008).
+create table if not exists public.ingest_runs (
+  id uuid primary key default gen_random_uuid(),
+  pipeline text not null check (pipeline in ('ingest', 'ai_comments')),
+  trigger_source text not null default 'schedule' check (trigger_source in ('schedule', 'manual_admin', 'manual_ci')),
+  stage text,
+  status text not null default 'running' check (status in ('running', 'completed', 'partial_failure', 'failed', 'budget_stopped')),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  discovered_count integer not null default 0,
+  processed_count integer not null default 0,
+  posts_published_count integer not null default 0,
+  posts_drafted_count integer not null default 0,
+  comments_created_count integer not null default 0,
+  skipped_count integer not null default 0,
+  error_count integer not null default 0,
+  total_input_tokens integer not null default 0,
+  total_output_tokens integer not null default 0,
+  total_cost_usd numeric(10,6) not null default 0,
+  openrouter_credits_usd numeric(12,6),
+  config_snapshot jsonb not null default '{}'::jsonb,
+  note text,
+  created_at timestamptz not null default now()
+);
+
+comment on table public.ingest_runs is
+  'Durable run-level telemetry for ingest and AI comments workers. Written by service_role; read-only for admin.';
+
+create index if not exists ingest_runs_pipeline_started_at_idx
+  on public.ingest_runs (pipeline, started_at desc);
+
+create index if not exists ingest_runs_started_at_idx
+  on public.ingest_runs (started_at desc);
+
+alter table public.ai_generation_logs
+  add column if not exists run_id uuid references public.ingest_runs(id) on delete set null;
+
+create index if not exists ai_generation_logs_run_id_idx
+  on public.ai_generation_logs (run_id)
+  where run_id is not null;
+
+revoke all on public.ingest_runs from PUBLIC, anon, authenticated;
+grant all on public.ingest_runs to service_role;
+grant select on public.ingest_runs to aiblogpost_admin;
+
+alter table public.ingest_runs enable row level security;
+drop policy if exists public_deny on public.ingest_runs;
+create policy public_deny on public.ingest_runs as restrictive for all to anon, authenticated using (false) with check (false);
+drop policy if exists admin_read on public.ingest_runs;
+create policy admin_read on public.ingest_runs for select to aiblogpost_admin using (true);
+
+-- Manual post authoring, origin/immutability enforcement, full-text search, and admin tag/post_tag grants (migration 0009).
+alter table public.posts
+  add column if not exists origin text not null default 'automated'
+    check (origin in ('automated', 'manual')),
+  add column if not exists created_by text,
+  add column if not exists search_vector tsvector generated always as (
+    setweight(to_tsvector('english', coalesce(title, '')), 'A')
+    || setweight(to_tsvector('english', coalesce(slug, '')), 'A')
+    || setweight(to_tsvector('english', coalesce(excerpt, '')), 'B')
+    || setweight(to_tsvector('english', coalesce(ai_model, '')), 'C')
+  ) stored;
+
+alter table public.posts
+  drop constraint if exists posts_manual_no_ingest_item_check;
+
+alter table public.posts
+  add constraint posts_manual_no_ingest_item_check
+  check (origin <> 'manual' or ingest_item_id is null);
+
+create index if not exists posts_search_vector_gin_idx
+  on public.posts using gin (search_vector);
+
+create index if not exists posts_origin_created_at_idx
+  on public.posts (origin, created_at desc);
+
+create or replace function public.enforce_automated_post_immutability()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if pg_has_role(current_user, 'aiblogpost_admin', 'MEMBER')
+     and not pg_has_role(current_user, 'service_role', 'MEMBER')
+     and current_user not in ('postgres', 'supabase_admin') then
+    if NEW.origin is distinct from OLD.origin then
+      raise exception 'post origin cannot be changed by admin' using errcode = '42501';
+    end if;
+    if OLD.origin = 'automated' and (
+      NEW.title is distinct from OLD.title
+      or NEW.slug is distinct from OLD.slug
+      or NEW.tldr is distinct from OLD.tldr
+      or NEW.content is distinct from OLD.content
+      or NEW.excerpt is distinct from OLD.excerpt
+      or NEW.cover_image is distinct from OLD.cover_image
+      or NEW.source_url is distinct from OLD.source_url
+      or NEW.ai_model is distinct from OLD.ai_model
+      or NEW.ingest_item_id is distinct from OLD.ingest_item_id
+      or NEW.created_by is distinct from OLD.created_by
+    ) then
+      raise exception 'automated post content is read-only for admin' using errcode = '42501';
+    end if;
+  end if;
+  return NEW;
+end;
+$$;
+
+drop trigger if exists enforce_automated_post_immutability on public.posts;
+create trigger enforce_automated_post_immutability
+  before update on public.posts
+  for each row
+  execute function public.enforce_automated_post_immutability();
+
+grant insert (
+  slug, title, tldr, content, excerpt, cover_image,
+  is_published, published_at, source_url, ai_model, origin, created_by
+) on public.posts to aiblogpost_admin;
+
+grant update (
+  title, slug, excerpt, tldr, content, cover_image,
+  source_url, updated_at, is_published, published_at
+) on public.posts to aiblogpost_admin;
+
+drop policy if exists admin_insert_manual on public.posts;
+create policy admin_insert_manual
+  on public.posts
+  for insert
+  to aiblogpost_admin
+  with check (origin = 'manual' and ingest_item_id is null and created_by is not null);
+
+grant select, insert (name, slug) on public.tags to aiblogpost_admin;
+grant usage, select on sequence public.tags_id_seq to aiblogpost_admin;
+
+drop policy if exists admin_read on public.tags;
+create policy admin_read
+  on public.tags
+  for select
+  to aiblogpost_admin
+  using (true);
+
+drop policy if exists admin_insert on public.tags;
+create policy admin_insert
+  on public.tags
+  for insert
+  to aiblogpost_admin
+  with check (true);
+
+grant select, insert (post_id, tag_id), delete on public.post_tags to aiblogpost_admin;
+
+drop policy if exists admin_read on public.post_tags;
+create policy admin_read
+  on public.post_tags
+  for select
+  to aiblogpost_admin
+  using (true);
+
+drop policy if exists admin_insert_manual on public.post_tags;
+create policy admin_insert_manual
+  on public.post_tags
+  for insert
+  to aiblogpost_admin
+  with check (
+    exists (
+      select 1 from public.posts p
+      where p.id = post_id and p.origin = 'manual'
+    )
+  );
+
+drop policy if exists admin_delete_manual on public.post_tags;
+create policy admin_delete_manual
+  on public.post_tags
+  for delete
+  to aiblogpost_admin
+  using (
+    exists (
+      select 1 from public.posts p
+      where p.id = post_id and p.origin = 'manual'
+    )
+  );
+
+-- Comments moderation permissions and index for aiblogpost_admin (migration 0010).
+create index if not exists comments_author_type_status_created_idx
+  on public.comments (author_type, status, created_at desc);
+
+grant select on public.comments to aiblogpost_admin;
+grant update (status, moderated_by, moderated_at) on public.comments to aiblogpost_admin;
+
+drop policy if exists admin_read on public.comments;
+create policy admin_read
+  on public.comments
+  for select
+  to aiblogpost_admin
+  using (true);
+
+drop policy if exists admin_moderate on public.comments;
+create policy admin_moderate
+  on public.comments
+  for update
+  to aiblogpost_admin
+  using (true)
+  with check (status in ('pending', 'approved', 'rejected', 'spam'));
+
+-- Constrained FAILED ingest_items recovery and manual workflow dispatch audit/cooldown (migration 0011).
+grant update (
+  status, attempts, next_retry_at, last_error, locked_by, locked_at, updated_at
+) on public.ingest_items to aiblogpost_admin;
+
+drop policy if exists admin_recover_failed on public.ingest_items;
+create policy admin_recover_failed
+  on public.ingest_items
+  for update
+  to aiblogpost_admin
+  using (status = 'FAILED')
+  with check (status in ('NEW', 'SKIPPED'));
+
+create table if not exists public.pipeline_dispatch_events (
+  id uuid primary key default gen_random_uuid(),
+  pipeline text not null check (pipeline in ('ingest', 'ai_comments')),
+  workflow_file text not null,
+  ref text not null default 'main',
+  triggered_by text not null,
+  status text not null check (status in ('dispatched', 'rejected', 'failed')),
+  note text,
+  created_at timestamptz not null default now()
+);
+
+comment on table public.pipeline_dispatch_events is
+  'Audit and cooldown log for manual GitHub Actions workflow dispatches initiated from ai-blogpost-admin.';
+
+create index if not exists pipeline_dispatch_events_pipeline_created_idx
+  on public.pipeline_dispatch_events (pipeline, created_at desc);
+
+revoke all on public.pipeline_dispatch_events from PUBLIC, anon, authenticated;
+grant all on public.pipeline_dispatch_events to service_role;
+grant select, insert (pipeline, workflow_file, ref, triggered_by, status, note)
+  on public.pipeline_dispatch_events to aiblogpost_admin;
+
+alter table public.pipeline_dispatch_events enable row level security;
+
+drop policy if exists public_deny on public.pipeline_dispatch_events;
+create policy public_deny
+  on public.pipeline_dispatch_events
+  as restrictive
+  for all
+  to anon, authenticated
+  using (false)
+  with check (false);
+
+drop policy if exists admin_read on public.pipeline_dispatch_events;
+create policy admin_read
+  on public.pipeline_dispatch_events
+  for select
+  to aiblogpost_admin
+  using (true);
+
+drop policy if exists admin_insert on public.pipeline_dispatch_events;
+create policy admin_insert
+  on public.pipeline_dispatch_events
+  for insert
+  to aiblogpost_admin
+  with check (triggered_by is not null);
