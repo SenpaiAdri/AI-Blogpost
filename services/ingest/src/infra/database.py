@@ -280,3 +280,100 @@ def get_daily_spend_usd(client, since_iso: str | None = None, page_size: int = 1
         offset += page_size
 
     return total
+
+
+VALID_INGEST_PIPELINES = ("ingest", "ai_comments")
+VALID_TRIGGER_SOURCES = ("schedule", "manual_admin", "manual_ci")
+VALID_RUN_STATUSES = ("running", "completed", "partial_failure", "failed", "budget_stopped")
+
+
+def start_ingest_run(
+    client,
+    pipeline: str,
+    trigger_source: str = "schedule",
+    stage: str | None = None,
+    openrouter_credits_usd: float | None = None,
+    config_snapshot: dict | None = None,
+    started_at: str | None = None,
+) -> str | None:
+    """Insert a running row in public.ingest_runs; fail-safe so audit issues never abort a run."""
+    if client is None:
+        return None
+    normalized_pipeline = pipeline if pipeline in VALID_INGEST_PIPELINES else "ingest"
+    normalized_trigger = trigger_source if trigger_source in VALID_TRIGGER_SOURCES else "schedule"
+    payload = {
+        "pipeline": normalized_pipeline,
+        "trigger_source": normalized_trigger,
+        "stage": stage,
+        "status": "running",
+        "started_at": started_at or datetime.now(timezone.utc).isoformat(),
+        "openrouter_credits_usd": (
+            round(float(openrouter_credits_usd), 6)
+            if openrouter_credits_usd is not None
+            else None
+        ),
+        "config_snapshot": dict(config_snapshot) if isinstance(config_snapshot, dict) else {},
+    }
+    try:
+        response = client.from_("ingest_runs").insert(payload).execute()
+        rows = response.data or []
+        if rows and isinstance(rows[0], dict) and rows[0].get("id"):
+            return str(rows[0]["id"])
+        return None
+    except Exception as e:
+        logger.warning(f"Failed to start ingest_runs row: {e}")
+        return None
+
+
+def finish_ingest_run(
+    client,
+    run_id: str | None,
+    *,
+    status: str,
+    discovered_count: int = 0,
+    processed_count: int = 0,
+    posts_published_count: int = 0,
+    posts_drafted_count: int = 0,
+    comments_created_count: int = 0,
+    skipped_count: int = 0,
+    error_count: int = 0,
+    total_input_tokens: int = 0,
+    total_output_tokens: int = 0,
+    total_cost_usd: float = 0.0,
+    openrouter_credits_usd: float | None = None,
+    note: str | None = None,
+    finished_at: str | None = None,
+) -> dict | None:
+    """Finalize an existing public.ingest_runs row; fail-safe so audit issues never abort a run."""
+    if client is None or not run_id:
+        return None
+    normalized_status = status if status in VALID_RUN_STATUSES else "failed"
+    payload = {
+        "status": normalized_status,
+        "finished_at": finished_at or datetime.now(timezone.utc).isoformat(),
+        "discovered_count": max(int(discovered_count or 0), 0),
+        "processed_count": max(int(processed_count or 0), 0),
+        "posts_published_count": max(int(posts_published_count or 0), 0),
+        "posts_drafted_count": max(int(posts_drafted_count or 0), 0),
+        "comments_created_count": max(int(comments_created_count or 0), 0),
+        "skipped_count": max(int(skipped_count or 0), 0),
+        "error_count": max(int(error_count or 0), 0),
+        "total_input_tokens": max(int(total_input_tokens or 0), 0),
+        "total_output_tokens": max(int(total_output_tokens or 0), 0),
+        "total_cost_usd": round(max(float(total_cost_usd or 0.0), 0.0), 6),
+        "note": (str(note)[:2000] if note else None),
+    }
+    if openrouter_credits_usd is not None:
+        payload["openrouter_credits_usd"] = round(float(openrouter_credits_usd), 6)
+    try:
+        response = (
+            client.from_("ingest_runs")
+            .update(payload)
+            .eq("id", str(run_id))
+            .execute()
+        )
+        rows = response.data or []
+        return rows[0] if rows else None
+    except Exception as e:
+        logger.warning(f"Failed to finish ingest_runs row {run_id}: {e}")
+        return None

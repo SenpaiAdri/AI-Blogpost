@@ -142,6 +142,7 @@ def run_process_queue(
     run_stats: Optional[Dict[str, int]] = None,
     worker_id: Optional[str] = None,
     max_items: int = MAX_CANDIDATES,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Claim queued items and process them durably through scrape -> score -> cluster -> generate."""
     active_worker_id = worker_id or _default_worker_id()
@@ -281,6 +282,7 @@ def run_process_queue(
                         output_tokens=failed_usage.get("output_tokens"),
                         cost_usd=failed_usage.get("cost_usd"),
                         stage="score",
+                        run_id=run_id,
                     )
                     _mark_retryable_failure(client, item_id, attempts, failure_reason)
                     locked_set.discard(item_id)
@@ -308,6 +310,7 @@ def run_process_queue(
                     output_tokens=score_result.get("output_tokens"),
                     cost_usd=score_result.get("cost_usd"),
                     stage="score",
+                    run_id=run_id,
                 )
 
                 score_fields = {
@@ -485,6 +488,7 @@ def run_process_queue(
                     output_tokens=failed_usage.get("output_tokens"),
                     cost_usd=failed_usage.get("cost_usd"),
                     stage="generate",
+                    run_id=run_id,
                 )
                 _mark_retryable_failure(client, item_id, attempts, failure_reason)
                 locked_set.discard(item_id)
@@ -532,6 +536,7 @@ def run_process_queue(
                     output_tokens=output_tokens,
                     cost_usd=cost_usd,
                     stage="generate",
+                    run_id=run_id,
                 )
                 _mark_retryable_failure(client, item_id, attempts, f"ungrounded_urls:{len(set(ungrounded))}")
                 locked_set.discard(item_id)
@@ -570,6 +575,7 @@ def run_process_queue(
                     output_tokens=output_tokens,
                     cost_usd=cost_usd,
                     stage="generate",
+                    run_id=run_id,
                 )
                 _mark_retryable_failure(client, item_id, attempts, "invalid_ai_output")
                 locked_set.discard(item_id)
@@ -592,6 +598,7 @@ def run_process_queue(
                     output_tokens=output_tokens,
                     cost_usd=cost_usd,
                     stage="generate",
+                    run_id=run_id,
                 )
                 _mark_retryable_failure(client, item_id, attempts, "save_post_failed")
                 locked_set.discard(item_id)
@@ -612,6 +619,7 @@ def run_process_queue(
                 output_tokens=output_tokens,
                 cost_usd=cost_usd,
                 stage="generate",
+                run_id=run_id,
             )
 
             target_status = "PUBLISHED" if auto_publish else "DRAFTED"

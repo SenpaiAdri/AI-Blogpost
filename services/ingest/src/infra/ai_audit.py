@@ -18,6 +18,7 @@ def log_ai_generation_result(
     output_tokens: Optional[int] = None,
     cost_usd: Optional[float] = None,
     stage: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> None:
     """Persist AI generation outcomes to public.ai_generation_logs."""
     try:
@@ -36,6 +37,8 @@ def log_ai_generation_result(
             "cost_usd": cost_usd,
             "stage": stage[:64] if stage else None,
         }
+        if run_id:
+            payload["run_id"] = str(run_id)
         client.from_("ai_generation_logs").insert(payload).execute()
     except Exception as e:
         logger.warning(f"Failed to write AI audit log: {e}")

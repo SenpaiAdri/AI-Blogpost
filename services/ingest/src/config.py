@@ -86,6 +86,11 @@ OPENROUTER_FALLBACK_MODEL = (
     or os.getenv("FALLBACK_AI_MODEL")
     or "z-ai/glm-5.3-flash"
 )
+OPENROUTER_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv("OPENROUTER_FALLBACK_MODELS", "").split(",")
+    if m.strip()
+] or ([OPENROUTER_FALLBACK_MODEL] if OPENROUTER_FALLBACK_MODEL else [])
 OPENROUTER_BASE_URL = os.getenv(
     "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
 )
@@ -240,3 +245,48 @@ INGEST_CLUSTER_LOOKBACK_HOURS = _int_env("INGEST_CLUSTER_LOOKBACK_HOURS", "48")
 
 # Default CLI stage: all | discover | process
 INGEST_STAGE = _str_env("INGEST_STAGE", "all").strip().lower()
+
+# Run telemetry metadata (stored on public.ingest_runs).
+VALID_TRIGGER_SOURCES = ("schedule", "manual_admin", "manual_ci")
+INGEST_TRIGGER_SOURCE = _str_env("INGEST_TRIGGER_SOURCE", "schedule").strip().lower()
+INGEST_SCHEDULE_UTC = _str_env("INGEST_SCHEDULE_UTC", "0 0,12 * * *")
+COMMENTS_SCHEDULE_UTC = _str_env("COMMENTS_SCHEDULE_UTC", "30 1 * * 2,4,6")
+
+
+def get_trigger_source() -> str:
+    """Resolve and validate trigger_source from INGEST_TRIGGER_SOURCE env var."""
+    raw = (os.getenv("INGEST_TRIGGER_SOURCE") or "schedule").strip().lower()
+    return raw if raw in VALID_TRIGGER_SOURCES else "schedule"
+
+
+def build_ingest_config_snapshot() -> dict:
+    """Build JSON-serializable active config snapshot for ingest runs."""
+    return {
+        "DAILY_BUDGET_LIMIT": DAILY_BUDGET_LIMIT,
+        "RELEVANCE_SCORE_THRESHOLD": INGEST_MIN_SCORE,
+        "AUTO_PUBLISH_SCORE_THRESHOLD": INGEST_AUTO_PUBLISH_MIN_SCORE,
+        "OPENROUTER_MIN_CREDITS_USD": OPENROUTER_MIN_CREDITS_USD,
+        "OPENROUTER_PRIMARY_MODEL": OPENROUTER_PRIMARY_MODEL,
+        "OPENROUTER_FALLBACK_MODELS": list(OPENROUTER_FALLBACK_MODELS),
+        "OPENROUTER_SCORING_MODEL": OPENROUTER_SCORING_MODEL,
+        "INGEST_SCHEDULE_UTC": INGEST_SCHEDULE_UTC,
+    }
+
+
+def build_comments_config_snapshot() -> dict:
+    """Build JSON-serializable active config snapshot for AI comment runs."""
+    return {
+        "DAILY_BUDGET_LIMIT": DAILY_BUDGET_LIMIT,
+        "OPENROUTER_MIN_CREDITS_USD": OPENROUTER_MIN_CREDITS_USD,
+        "OPENROUTER_PRIMARY_MODEL": OPENROUTER_PRIMARY_MODEL,
+        "OPENROUTER_FALLBACK_MODELS": list(OPENROUTER_FALLBACK_MODELS),
+        "COMMENTS_MODEL": COMMENTS_MODEL,
+        "COMMENTS_FALLBACK_MODEL": COMMENTS_FALLBACK_MODEL,
+        "COMMENTS_THRESHOLD": COMMENTS_THRESHOLD,
+        "COMMENTS_MAX_COMMENTS": COMMENTS_MAX_COMMENTS,
+        "COMMENTS_MAX_POSTS": COMMENTS_MAX_POSTS,
+        "COMMENTS_LOOKBACK_HOURS": COMMENTS_LOOKBACK_HOURS,
+        "COMMENTS_DRY_RUN": COMMENTS_DRY_RUN,
+        "INGEST_SCHEDULE_UTC": INGEST_SCHEDULE_UTC,
+        "COMMENTS_SCHEDULE_UTC": COMMENTS_SCHEDULE_UTC,
+    }
