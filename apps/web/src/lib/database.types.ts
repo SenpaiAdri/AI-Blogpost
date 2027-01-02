@@ -23,6 +23,7 @@ export type Database = {
           input_tokens: number | null
           output_json: Json | null
           output_tokens: number | null
+          run_id: string | null
           selected_model: string | null
           source_name: string
           source_url: string
@@ -40,6 +41,7 @@ export type Database = {
           input_tokens?: number | null
           output_json?: Json | null
           output_tokens?: number | null
+          run_id?: string | null
           selected_model?: string | null
           source_name: string
           source_url: string
@@ -56,6 +58,7 @@ export type Database = {
           input_tokens?: number | null
           output_json?: Json | null
           output_tokens?: number | null
+          run_id?: string | null
           selected_model?: string | null
           source_name?: string
           source_url?: string
@@ -64,7 +67,15 @@ export type Database = {
           topic?: string
           validated?: boolean
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "ai_generation_logs_run_id_fkey"
+            columns: ["run_id"]
+            isOneToOne: false
+            referencedRelation: "ingest_runs"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       comments: {
         Row: {
@@ -208,6 +219,79 @@ export type Database = {
           },
         ]
       }
+      ingest_runs: {
+        Row: {
+          comments_created_count: number
+          config_snapshot: Json
+          created_at: string
+          discovered_count: number
+          error_count: number
+          finished_at: string | null
+          id: string
+          note: string | null
+          openrouter_credits_usd: number | null
+          pipeline: string
+          posts_drafted_count: number
+          posts_published_count: number
+          processed_count: number
+          skipped_count: number
+          stage: string | null
+          started_at: string
+          status: string
+          total_cost_usd: number
+          total_input_tokens: number
+          total_output_tokens: number
+          trigger_source: string
+        }
+        ComputedFields: never
+        Insert: {
+          comments_created_count?: number
+          config_snapshot?: Json
+          created_at?: string
+          discovered_count?: number
+          error_count?: number
+          finished_at?: string | null
+          id?: string
+          note?: string | null
+          openrouter_credits_usd?: number | null
+          pipeline: string
+          posts_drafted_count?: number
+          posts_published_count?: number
+          processed_count?: number
+          skipped_count?: number
+          stage?: string | null
+          started_at?: string
+          status?: string
+          total_cost_usd?: number
+          total_input_tokens?: number
+          total_output_tokens?: number
+          trigger_source?: string
+        }
+        Update: {
+          comments_created_count?: number
+          config_snapshot?: Json
+          created_at?: string
+          discovered_count?: number
+          error_count?: number
+          finished_at?: string | null
+          id?: string
+          note?: string | null
+          openrouter_credits_usd?: number | null
+          pipeline?: string
+          posts_drafted_count?: number
+          posts_published_count?: number
+          processed_count?: number
+          skipped_count?: number
+          stage?: string | null
+          started_at?: string
+          status?: string
+          total_cost_usd?: number
+          total_input_tokens?: number
+          total_output_tokens?: number
+          trigger_source?: string
+        }
+        Relationships: []
+      }
       post_moderation_events: {
         Row: {
           action: string
@@ -287,11 +371,14 @@ export type Database = {
           content: string | null
           cover_image: string | null
           created_at: string
+          created_by: string | null
           excerpt: string | null
           id: string
           ingest_item_id: string | null
           is_published: boolean | null
+          origin: string
           published_at: string | null
+          search_vector: unknown
           slug: string
           source_url: Json | null
           title: string
@@ -304,11 +391,14 @@ export type Database = {
           content?: string | null
           cover_image?: string | null
           created_at?: string
+          created_by?: string | null
           excerpt?: string | null
           id?: string
           ingest_item_id?: string | null
           is_published?: boolean | null
+          origin?: string
           published_at?: string | null
+          search_vector?: unknown
           slug: string
           source_url?: Json | null
           title: string
@@ -320,11 +410,14 @@ export type Database = {
           content?: string | null
           cover_image?: string | null
           created_at?: string
+          created_by?: string | null
           excerpt?: string | null
           id?: string
           ingest_item_id?: string | null
           is_published?: boolean | null
+          origin?: string
           published_at?: string | null
+          search_vector?: unknown
           slug?: string
           source_url?: Json | null
           title?: string

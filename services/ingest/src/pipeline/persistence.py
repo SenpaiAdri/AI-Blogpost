@@ -35,6 +35,8 @@ def save_post_returning_id(client, post_data: dict) -> Optional[str]:
         post_data_clean = post_data.copy()
         post_data_clean.pop("tags", None)
         post_data_clean.pop("usage_metadata", None)
+        if post_data_clean.get("origin") is None:
+            post_data_clean.pop("origin", None)
 
         post_response = client.from_("posts").insert(post_data_clean).execute()
 
@@ -122,6 +124,8 @@ def batch_save_posts(client, posts_data: List[Dict]) -> BatchSaveResult:
             post_data_clean = post_data.copy()
             post_data_clean.pop("tags", None)
             post_data_clean.pop("usage_metadata", None)
+            if post_data_clean.get("origin") is None:
+                post_data_clean.pop("origin", None)
             posts_to_insert.append(post_data_clean)
             post_tags_list.append(post_tags)
 
