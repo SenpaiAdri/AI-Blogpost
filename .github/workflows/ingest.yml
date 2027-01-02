@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '0 0,12 * * *'  # 12:00 AM / 12:00 PM UTC → 8:00 AM / 8:00 PM PHT (UTC+8)
   workflow_dispatch:  # Manual trigger
+    inputs:
+      trigger_source:
+        description: 'Run trigger source recorded in ingest_runs'
+        required: false
+        default: 'manual_ci'
+        type: choice
+        options:
+          - manual_ci
+          - manual_admin
 
 jobs:
   ingest:
@@ -29,6 +38,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          INGEST_TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.trigger_source || 'manual_ci' }}
         run: python services/ingest/src/main.py --stage discover
 
       - name: Process durable ingest queue
@@ -53,6 +63,9 @@ jobs:
           ALLOW_INLINE_IMAGE_DOMAINS: ${{ secrets.ALLOW_INLINE_IMAGE_DOMAINS }}
           VERIFY_INLINE_IMAGES: ${{ secrets.VERIFY_INLINE_IMAGES }}
           IMAGE_URL_CHECK_TIMEOUT_SECONDS: ${{ secrets.IMAGE_URL_CHECK_TIMEOUT_SECONDS }}
+          INGEST_TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.trigger_source || 'manual_ci' }}
+          INGEST_SCHEDULE_UTC: ${{ vars.INGEST_SCHEDULE_UTC }}
+          OPENROUTER_FALLBACK_MODELS: ${{ vars.OPENROUTER_FALLBACK_MODELS }}
         run: python services/ingest/src/main.py --stage process
 
       - name: Report status
