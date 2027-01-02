@@ -199,3 +199,25 @@ AI comments job retains its existing behavior.
 
 References: [credits endpoint](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)
 and [key limits](https://openrouter.ai/docs/api_reference/limits).
+
+## Run telemetry (`ingest_runs`)
+
+Every ingest process run (`main.py --stage discover|process|all`) and every AI comments run inserts a row into `public.ingest_runs` at start and finalizes it in a `finally` block with counts, token/cost totals for that run, the OpenRouter credit snapshot (when the preflight succeeded), a `config_snapshot`, a `note`, and a final status (`completed`, `partial_failure`, `failed`, `budget_stopped`). `ai_generation_logs.run_id` links each score/generate/comment log row to its run.
+
+- Bookkeeping is fail-safe: if the `ingest_runs` insert/update fails, the worker logs a warning and continues; ingestion never aborts because of run telemetry.
+- The OpenRouter credit preflight runs before Supabase is contacted, so a run stopped by `insufficient_credits` / `credit_check_failed` at preflight writes no `ingest_runs` row (it is still reported in the GitHub Actions summary). A credit-snapshot failure never blocks an AI comments run (`openrouter_credits_usd` is left null).
+- `INGEST_TRIGGER_SOURCE` (`schedule` | `manual_admin` | `manual_ci`, default `schedule`; invalid values fall back to `schedule`) is set by the workflows: `schedule` for cron, otherwise the `trigger_source` dispatch input (`manual_ci` by default, `manual_admin` when dispatched from the admin console).
+- `config_snapshot` records `DAILY_BUDGET_LIMIT`, `RELEVANCE_SCORE_THRESHOLD`, `AUTO_PUBLISH_SCORE_THRESHOLD`, `OPENROUTER_MIN_CREDITS_USD`, `OPENROUTER_PRIMARY_MODEL`, `OPENROUTER_FALLBACK_MODELS`, and `INGEST_SCHEDULE_UTC` (ingest), plus the `COMMENTS_*` tunables (comments). Optional env `INGEST_SCHEDULE_UTC` / `COMMENTS_SCHEDULE_UTC` override the recorded cron strings (defaults `0 0,12 * * *` and `30 1 * * 2,4,6`) and must be kept in sync with the workflow cron; `OPENROUTER_FALLBACK_MODELS` (comma-separated) optionally overrides the recorded fallback list.
+
+## Admin Console Expansion migrations (0008-0011)
+
+Applied to staging; production cutover is pending separate approval (review live grants/memberships first, as with `0005`). Apply in order; each is idempotent.
+
+| Migration | Adds |
+| --- | --- |
+| `0008_ingest_runs.sql` | `ingest_runs` table, `ai_generation_logs.run_id`, admin read-only access |
+| `0009_manual_posts_and_search.sql` | `posts.origin`/`created_by`/`search_vector`, automated-post immutability trigger, manual-only admin `posts`/`tags`/`post_tags` writes |
+| `0010_comments_admin_permissions.sql` | Admin comment read + `UPDATE (status, moderated_by, moderated_at)` moderation |
+| `0011_queue_recovery_and_dispatch_audit.sql` | Admin `FAILED` to `NEW`/`SKIPPED` recovery on `ingest_items`, `pipeline_dispatch_events` audit/cooldown table |
+
+After applying, `apps/web/src/lib/database.types.ts` and `infra/supabase/schema.sql` must match the live schema (`npm run generate-types` from `apps/web`). Manual dispatches from the admin console call the `ingest.yml` / `ai-comments.yml` `workflow_dispatch` with `trigger_source=manual_admin` and are rate-limited via `pipeline_dispatch_events` and running `ingest_runs` rows.
