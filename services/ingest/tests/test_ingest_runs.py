@@ -426,22 +426,80 @@ class CommentsRunnerTelemetryTests(unittest.TestCase):
             "One thing I'd flag in the post's claim about caching: it holds for read-heavy "
             "feeds, but write-heavy workloads still need invalidation."
         )
-        with (
-            patch.object(comments_runner, "score_post", return_value=(8.5, "good", "model-a")),
-            patch.object(comments_runner, "generate_comment_for_post", return_value={
+
+        def _fake_score(_post):
+            comments_runner.cost_tracker.track_request("deepseek/deepseek-v4-flash-0731", 120, 30)
+            return (8.5, "good", "model-a")
+
+        def _fake_generate(_post):
+            comments_runner.cost_tracker.track_request("deepseek/deepseek-v4-flash-0731", 200, 80)
+            return {
                 "body": body, "ai_model": "model-a", "input_tokens": 200, "output_tokens": 80,
-            }),
+            }
+
+        with (
+            patch.object(comments_runner, "score_post", side_effect=_fake_score),
+            patch.object(comments_runner, "generate_comment_for_post", side_effect=_fake_generate),
             patch.object(comments_runner, "save_comment", return_value=True),
             patch.object(comments_runner, "log_ai_generation_result") as audit,
         ):
             outcome = comments_runner.process_post(MagicMock(), post, commented_ids=set(), run_id="c-run-1")
 
         self.assertEqual(outcome, "commented")
-        audit.assert_called_once()
-        self.assertEqual(audit.call_args.kwargs["run_id"], "c-run-1")
-        self.assertEqual(audit.call_args.kwargs["stage"], "comment")
-        self.assertEqual(audit.call_args.kwargs["input_tokens"], 200)
-        self.assertEqual(audit.call_args.kwargs["output_tokens"], 80)
+        self.assertEqual(audit.call_count, 2)
+        scored_kwargs = audit.call_args_list[0].kwargs
+        self.assertEqual(scored_kwargs["status"], "scored")
+        self.assertEqual(scored_kwargs["stage"], "comment")
+        self.assertEqual(scored_kwargs["run_id"], "c-run-1")
+        self.assertTrue(scored_kwargs["validated"])
+        self.assertEqual(scored_kwargs["input_tokens"], 120)
+        self.assertEqual(scored_kwargs["output_tokens"], 30)
+        self.assertGreater(scored_kwargs["cost_usd"], 0)
+        self.assertEqual(
+            scored_kwargs["output_json"],
+            {"score": 8.5, "reason": "good", "ai_model": "model-a"},
+        )
+
+        gen_kwargs = audit.call_args_list[1].kwargs
+        self.assertEqual(gen_kwargs["status"], "comment_generated")
+        self.assertEqual(gen_kwargs["stage"], "comment")
+        self.assertEqual(gen_kwargs["run_id"], "c-run-1")
+        self.assertEqual(gen_kwargs["input_tokens"], 200)
+        self.assertEqual(gen_kwargs["output_tokens"], 80)
+        self.assertGreater(gen_kwargs["cost_usd"], 0)
+
+    def test_process_post_logs_scored_audit_even_when_generation_fails(self):
+        post = {"id": "p2", "slug": "post-2", "title": "Post 2", "excerpt": "E", "content": "C"}
+
+        def _fake_score(_post):
+            comments_runner.cost_tracker.track_request("deepseek/deepseek-v4-flash-0731", 150, 40)
+            return (8.0, "strong", "model-a")
+
+        with (
+            patch.object(comments_runner, "score_post", side_effect=_fake_score),
+            patch.object(comments_runner, "generate_comment_for_post", return_value=None),
+            patch.object(comments_runner, "log_ai_generation_result") as audit,
+        ):
+            outcome = comments_runner.process_post(MagicMock(), post, commented_ids=set(), run_id="c-run-2")
+
+        self.assertEqual(outcome, "failed_generate")
+        self.assertEqual(audit.call_count, 2)
+        scored_kwargs = audit.call_args_list[0].kwargs
+        self.assertEqual(scored_kwargs["status"], "scored")
+        self.assertEqual(scored_kwargs["stage"], "comment")
+        self.assertEqual(scored_kwargs["run_id"], "c-run-2")
+        self.assertTrue(scored_kwargs["validated"])
+        self.assertEqual(scored_kwargs["input_tokens"], 150)
+        self.assertEqual(scored_kwargs["output_tokens"], 40)
+        self.assertGreater(scored_kwargs["cost_usd"], 0)
+
+        failed_kwargs = audit.call_args_list[1].kwargs
+        self.assertEqual(failed_kwargs["status"], "comment_generation_failed")
+        self.assertEqual(failed_kwargs["stage"], "comment")
+        self.assertEqual(failed_kwargs["run_id"], "c-run-2")
+        self.assertIsNone(failed_kwargs["input_tokens"])
+        self.assertIsNone(failed_kwargs["output_tokens"])
+        self.assertIsNone(failed_kwargs["cost_usd"])
 
     def test_comments_main_records_completed_run_with_credits_and_counts(self):
         def _fake_loop(_client, _posts, run_id=None):

@@ -292,6 +292,40 @@ export type Database = {
         }
         Relationships: []
       }
+      pipeline_dispatch_events: {
+        Row: {
+          created_at: string
+          id: string
+          note: string | null
+          pipeline: string
+          ref: string
+          status: string
+          triggered_by: string
+          workflow_file: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          note?: string | null
+          pipeline: string
+          ref?: string
+          status: string
+          triggered_by: string
+          workflow_file: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          note?: string | null
+          pipeline?: string
+          ref?: string
+          status?: string
+          triggered_by?: string
+          workflow_file?: string
+        }
+        Relationships: []
+      }
       post_moderation_events: {
         Row: {
           action: string

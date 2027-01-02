@@ -38,7 +38,21 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          OPENROUTER_MIN_CREDITS_USD: ${{ vars.OPENROUTER_MIN_CREDITS_USD }}
+          OPENROUTER_PRIMARY_MODEL: ${{ secrets.OPENROUTER_PRIMARY_MODEL }}
+          OPENROUTER_FALLBACK_MODEL: ${{ secrets.OPENROUTER_FALLBACK_MODEL }}
+          OPENROUTER_FALLBACK_MODELS: ${{ vars.OPENROUTER_FALLBACK_MODELS }}
+          OPENROUTER_SCORING_MODEL: ${{ vars.OPENROUTER_SCORING_MODEL }}
+          DAILY_BUDGET_LIMIT: ${{ vars.DAILY_BUDGET_LIMIT }}
+          INGEST_MIN_SCORE: ${{ vars.INGEST_MIN_SCORE }}
+          INGEST_AUTO_PUBLISH_MIN_SCORE: ${{ vars.INGEST_AUTO_PUBLISH_MIN_SCORE }}
+          INGEST_MAX_ATTEMPTS: ${{ vars.INGEST_MAX_ATTEMPTS }}
+          INGEST_LOCK_LEASE_SECONDS: ${{ vars.INGEST_LOCK_LEASE_SECONDS }}
+          INGEST_RETRY_BASE_SECONDS: ${{ vars.INGEST_RETRY_BASE_SECONDS }}
+          INGEST_CLUSTER_LOOKBACK_HOURS: ${{ vars.INGEST_CLUSTER_LOOKBACK_HOURS }}
+          INGEST_SCORING_MAX_TOKENS: ${{ vars.INGEST_SCORING_MAX_TOKENS }}
           INGEST_TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.trigger_source || 'manual_ci' }}
+          INGEST_SCHEDULE_UTC: ${{ vars.INGEST_SCHEDULE_UTC }}
         run: python services/ingest/src/main.py --stage discover
 
       - name: Process durable ingest queue

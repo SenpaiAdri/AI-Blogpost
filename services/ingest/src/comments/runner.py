@@ -148,6 +148,18 @@ def process_post(
         )
         return "skipped_score"
 
+    log_ai_generation_result(
+        client, topic, "ai-comment", source_url,
+        status="scored",
+        output_json={"score": score, "reason": reason, "ai_model": score_model},
+        validated=True,
+        input_tokens=s_in or None,
+        output_tokens=s_out or None,
+        cost_usd=round(s_cost, 6) if s_cost > 0 else None,
+        stage="comment",
+        run_id=run_id,
+    )
+
     before_gen = _cost_snapshot()
     result = generate_comment_for_post(post)
     g_in, g_out, g_cost = _cost_delta(before_gen)
